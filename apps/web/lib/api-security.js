@@ -66,13 +66,9 @@ function isAllowedOrigin(origin) {
     || (process.env.NODE_ENV !== 'production' && /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin))
 }
 
-// Public content can be read from anywhere. Everything else is limited to our own sites.
-export function applyCors(request, response, isPublicRead) {
+// Only our own sites may use the API from a browser.
+export function applyCors(request, response) {
   const origin = request.headers.get('origin')
-  if (isPublicRead) {
-    response.headers.set('Access-Control-Allow-Origin', '*')
-    return response
-  }
   response.headers.append('Vary', 'Origin')
   if (origin && isAllowedOrigin(origin)) {
     response.headers.set('Access-Control-Allow-Origin', origin)

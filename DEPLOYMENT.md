@@ -56,8 +56,8 @@ Hostinger can run both apps as Node.js web apps (Node 22, Next.js), while the AP
 * **Website:** add one variable, `NEXT_PUBLIC_SHARED_API=https://wardrobe-talks-couture.netlify.app`, then deploy `apps/web`. The website then needs no database or image passwords: it reads content from the API project and sends enquiries to it. The variable is used while building, so build again after changing it.
 * **Admin:** needs no variables. It always calls the API project.
 * The Netlify project `wardrobe-talks-couture` must stay running, because both sites depend on it. Never set `NEXT_PUBLIC_SHARED_API` there.
-* Admin changes show on the Hostinger website within a minute or two.
-* The admin's folder is inside the website's folder on Hostinger, so check the admin after deploying the website.
+* Admin changes show on the Hostinger website straight away: the API project asks the website to refresh its pages (`apps/web/lib/refresh.js`). If that message fails, they show within a few minutes.
+* The admin's folder is inside the website's folder on Hostinger, so check both addresses after deploying either one.
 
 ---
 
@@ -79,6 +79,6 @@ To go back to Netlify: replace the `@` record with an A record `75.2.60.5`, poin
 
 ## ⚡ Caching
 
-* On Hostinger, pages are built ahead of time and refreshed in the background about once a minute, so admin changes show within a minute or two.
+* On Hostinger, pages are built ahead of time and refreshed in the background about once a minute.
 * On Netlify, pages are refreshed at most every 5 minutes.
-* Saving a product, slide, gallery item, journal post or setting in the admin refreshes the Netlify pages straight away.
+* Saving a product, slide, gallery item, journal post or setting in the admin refreshes the pages on both straight away.

@@ -16,14 +16,14 @@ const nextConfig = {
       { source: '/admin', destination: 'https://admin.wardrobetalks.in', permanent: false },
     ]
   },
-  // Without its own database, the website passes requests for public content on to the API project.
+  // Without its own database, the website passes requests for pictures kept in it on to the API project.
   async rewrites() {
     return {
       beforeFiles: [
         // AI assistants that ask for Markdown get a short text version of the home page.
         { source: '/', has: [{ type: 'header', key: 'accept', value: '.*text/markdown.*' }], destination: '/home.md' },
         ...(sharedApi
-          ? [{ source: '/api/:path(products|blogs|hero|gallery|settings|media)/:rest*', destination: `${sharedApi}/api/:path/:rest*` }]
+          ? [{ source: '/api/media/:rest*', destination: `${sharedApi}/api/media/:rest*` }]
           : [])
       ]
     }

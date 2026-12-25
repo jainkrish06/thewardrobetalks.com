@@ -9,7 +9,7 @@ import { DEFAULT_SETTINGS, SITE_URL } from '@/lib/site'
 import { businessDetails } from '@/lib/structured-data'
 
 // Pages are rebuilt in the background at most every 5 minutes, and straight away
-// when something is changed in the admin.
+// when something is changed in the admin (see lib/refresh.js).
 export const revalidate = 300
 
 const marcellus = Marcellus({

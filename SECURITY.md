@@ -19,7 +19,9 @@ Hardcoded passwords, JWT secrets, database connection URLs, Cloudinary keys, and
 * Tokens are issued upon success of `/api/auth/login` and signed using the `AUTH_SECRET` environment key. If it is missing, or is a value that was once published in this repository, a key derived from `MONGO_URL` is used instead.
 * Every admin request also checks that the account still exists with the same role, so a removed admin loses access immediately.
 * Sign-in is limited to 10 attempts per 15 minutes per visitor, and enquiries to 20 per 10 minutes.
-* Only the origins listed in `apps/web/lib/api-security.js` (plus `ALLOWED_ORIGINS`) may call the admin API from a browser.
+* Only the origins listed in `apps/web/lib/api-security.js` (plus `ALLOWED_ORIGINS`) may call the API from another website in a browser.
+* Public answers hold only the fields listed in `PUBLIC_FIELDS` (`apps/web/lib/content.js`), so prices, stock and drafts never leave the server. An API address typed into a browser gives a 404.
+* The website on Hostinger has no API of its own. Its one address, `/api/refresh`, works only with a valid admin session.
 * The API returns the token in JSON payload, and also sets an HTTP-only secure cookie named `wt_session` with properties:
   - `HttpOnly: true` (Blocks access from client-side XSS scripts).
   - `Secure: true` (Enforces HTTPS transport layer encryption).

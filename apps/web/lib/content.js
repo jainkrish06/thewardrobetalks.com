@@ -11,6 +11,25 @@ export function publicDoc({ _id, ...doc }) {
   return { ...doc, id: doc.id || String(_id ?? '') }
 }
 
+// The only parts of a record that visitors may receive. Anything else saved with it, such as
+// a price the site does not show, never leaves the server.
+const PUBLIC_FIELDS = {
+  products: ['slug', 'title', 'description', 'category', 'subcategory', 'fabric', 'occasion', 'designerNotes', 'images', 'featured', 'displayOrder', 'seoTitle', 'seoDescription', 'createdAt', 'updatedAt'],
+  heroSlides: ['kicker', 'title', 'subtitle', 'image', 'ctaLabel', 'ctaTarget', 'order'],
+  gallery: ['image', 'caption', 'alt', 'link', 'order'],
+  blogs: ['slug', 'title', 'excerpt', 'content', 'cover', 'seoTitle', 'seoDescription', 'createdAt', 'updatedAt'],
+  settings: Object.keys(DEFAULT_SETTINGS)
+}
+
+export function visitorDoc(collection, row) {
+  const doc = publicDoc(row)
+  const out = { id: doc.id }
+  for (const field of PUBLIC_FIELDS[collection]) if (doc[field] !== undefined) out[field] = doc[field]
+  return out
+}
+
+const forVisitors = (collection, rows) => rows.map((row) => visitorDoc(collection, row))
+
 export function matchId(id) {
   return /^[a-f0-9]{24}$/.test(id) ? { $or: [{ id }, { _id: new ObjectId(id) }] } : { id }
 }
@@ -40,7 +59,7 @@ function galleryItem({ inline, ...row }) {
     const version = new Date(item.updatedAt || item.createdAt || 0).getTime() || 0
     item.image = `/api/media/gallery/${encodeURIComponent(item.id)}?v=${version}`
   }
-  return item
+  return visitorDoc('gallery', item)
 }
 
 // Older items were saved without a usable web address, so one is made from the title.
@@ -81,11 +100,11 @@ async function loadFromApi() {
     allFromApi('products', 500), fromApi('hero'), allFromApi('blogs', 200), fromApi('settings'), fromApi('gallery')
   ])
   return {
-    products: addMissingSlugs(products),
-    hero,
-    blogs: addMissingSlugs(blogs),
-    gallery,
-    settings: settings.id ? settings : DEFAULT_SETTINGS
+    products: addMissingSlugs(forVisitors('products', products)),
+    hero: forVisitors('heroSlides', hero),
+    blogs: addMissingSlugs(forVisitors('blogs', blogs)),
+    gallery: forVisitors('gallery', gallery),
+    settings: settings.id ? visitorDoc('settings', settings) : DEFAULT_SETTINGS
   }
 }
 
@@ -114,11 +133,11 @@ async function loadCatalog() {
 
   // Pages hand this to the browser, so it has to be plain JSON.
   return JSON.parse(JSON.stringify({
-    products: addMissingSlugs(products.map(publicDoc)),
-    hero: hero.map(publicDoc),
-    blogs: addMissingSlugs(blogs.map(publicDoc)),
+    products: addMissingSlugs(forVisitors('products', products)),
+    hero: forVisitors('heroSlides', hero),
+    blogs: addMissingSlugs(forVisitors('blogs', blogs)),
     gallery,
-    settings: settings ? publicDoc(settings) : DEFAULT_SETTINGS
+    settings: settings ? visitorDoc('settings', settings) : DEFAULT_SETTINGS
   }))
 }
 

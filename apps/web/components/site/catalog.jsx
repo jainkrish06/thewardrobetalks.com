@@ -1,7 +1,7 @@
 'use client'
 
 import { createContext, useContext, useEffect, useState } from 'react'
-import { DEFAULT_SETTINGS } from '@/lib/site'
+import { DEFAULT_SETTINGS, SHARED_API } from '@/lib/site'
 
 const EMPTY = { products: [], gallery: [], hero: [], blogs: [], settings: DEFAULT_SETTINGS, loading: true }
 const CatalogContext = createContext(EMPTY)
@@ -9,7 +9,7 @@ const CatalogContext = createContext(EMPTY)
 export const useCatalog = () => useContext(CatalogContext)
 
 async function fetchData(path) {
-  const res = await fetch(`/api${path}`)
+  const res = await fetch(`${SHARED_API}/api${path}`)
   const body = await res.json()
   if (!body.success) throw new Error(body.error?.message)
   return body.data

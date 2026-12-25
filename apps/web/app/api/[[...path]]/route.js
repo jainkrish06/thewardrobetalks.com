@@ -5,10 +5,11 @@ import bcrypt from 'bcryptjs'
 import { v2 as cloudinary } from 'cloudinary'
 import { getDb } from '@/lib/mongo'
 import { readBackupFile, readLocal, writeLocal } from '@/lib/local-store'
-import { listPublicGallery, matchId, publicDoc } from '@/lib/content'
+import { listPublicGallery, matchId, publicDoc, visitorDoc } from '@/lib/content'
 import { slugify } from '@/lib/paths'
-import { DEFAULT_SETTINGS } from '@/lib/site'
-import { sendInquiryEmail } from '@/lib/inquiry-email'
+import { DEFAULT_SETTINGS, SHARED_API } from '@/lib/site'
+import { emailReady, sendInquiryEmail } from '@/lib/inquiry-email'
+import { refreshWebsite, refreshPages } from '@/lib/refresh'
 import { ApiError, applyCors, clearAttempts, clientIp, requireAdmin, signSession, tooManyAttempts } from '@/lib/api-security'
 
 export const runtime = 'nodejs'
@@ -41,11 +42,9 @@ const FIELDS = {
 
 /* ------------------------------ Helpers ------------------------------ */
 
-function sendSuccess(data, status = 200, cacheSeconds = 0) {
+function sendSuccess(data, status = 200) {
   const res = NextResponse.json({ success: true, data }, { status })
-  res.headers.set('Cache-Control', cacheSeconds > 0
-    ? `public, s-maxage=${cacheSeconds}, stale-while-revalidate=${cacheSeconds * 3}`
-    : 'no-store')
+  res.headers.set('Cache-Control', 'no-store')
   return res
 }
 
@@ -57,6 +56,7 @@ function sendError(code, message, status = 400) {
 
 const invalid = (message) => new ApiError(400, 'VALIDATION_ERROR', message)
 const notFound = (what) => new ApiError(404, 'NOT_FOUND', `${what} not found.`)
+const noRoute = () => sendError('NOT_FOUND', 'Route not found.', 404)
 
 async function readJson(request) {
   let body = null
@@ -88,7 +88,7 @@ const newestFirst = (a, b) => new Date(b.createdAt || 0) - new Date(a.createdAt 
 const byOrder = (a, b) => (a.order || 0) - (b.order || 0)
 
 // One page of a collection, newest first. `query` is for MongoDB and `filter` for local files.
-async function listPage(db, collection, paging, query, filter) {
+async function listPage(db, collection, paging, query, filter, shape = publicDoc) {
   const { page, limit, skip } = paging
   let items, total
   if (db) {
@@ -101,7 +101,7 @@ async function listPage(db, collection, paging, query, filter) {
     total = rows.length
     items = rows.slice(skip, skip + limit)
   }
-  return { items: items.map(publicDoc), total, page, limit, pages: Math.ceil(total / limit) }
+  return { items: items.map((row) => shape(row)), total, page, limit, pages: Math.ceil(total / limit) }
 }
 
 async function listOrdered(db, collection) {
@@ -317,12 +317,16 @@ async function publicRoute(request, db, method, [section, id, extra]) {
   if (section === 'auth' && id === 'login' && method === 'POST') return login(request, db)
   if (section === 'inquiries' && !id && method === 'POST') return createInquiry(request, db)
   if (method !== 'GET') return null
+  if (section === 'media' && id === 'gallery' && extra) return galleryImage(db, extra)
+
+  // The rest is data for our own pages, so an address typed into a browser shows nothing.
+  if (request.headers.get('sec-fetch-mode') === 'navigate') return null
 
   if (section === 'settings' && !id) {
     const settings = db
       ? await db.collection('settings').findOne({ id: 'main' })
       : readLocal('settings').find((s) => s.id === 'main')
-    return sendSuccess(settings ? publicDoc(settings) : {})
+    return sendSuccess(settings ? visitorDoc('settings', settings) : {})
   }
 
   if (section === 'products' && !id) {
@@ -334,7 +338,7 @@ async function publicRoute(request, db, method, [section, id, extra]) {
       p.published !== false
       && (!query.category || p.category === query.category)
       && (!query.subcategory || p.subcategory === query.subcategory)
-      && (!query.featured || p.featured)), 200, 60)
+      && (!query.featured || p.featured), (p) => visitorDoc('products', p)))
   }
 
   if (section === 'products' && id) {
@@ -343,23 +347,23 @@ async function publicRoute(request, db, method, [section, id, extra]) {
     const related = db
       ? await db.collection('products').find({ subcategory: product.subcategory, _id: { $ne: product._id }, published: { $ne: false } }).limit(4).toArray()
       : readLocal('products').filter((p) => p.subcategory === product.subcategory && p.id !== product.id && p.published !== false).slice(0, 4)
-    return sendSuccess({ ...publicDoc(product), related: related.map(publicDoc) })
+    return sendSuccess({ ...visitorDoc('products', product), related: related.map((p) => visitorDoc('products', p)) })
   }
 
   if (section === 'hero' && !id) {
-    return sendSuccess((await listOrdered(db, 'heroSlides')).filter((h) => h.active !== false), 200, 60)
+    const slides = (await listOrdered(db, 'heroSlides')).filter((h) => h.active !== false)
+    return sendSuccess(slides.map((h) => visitorDoc('heroSlides', h)))
   }
 
-  if (section === 'gallery' && !id) return sendSuccess(await listPublicGallery(db), 200, 60)
-  if (section === 'media' && id === 'gallery' && extra) return galleryImage(db, extra)
+  if (section === 'gallery' && !id) return sendSuccess(await listPublicGallery(db))
 
   if (section === 'blogs' && !id) {
-    return sendSuccess(await listPage(db, 'blogs', readPaging(request, 12), { status: 'published' }, (b) => b.status === 'published'), 200, 60)
+    return sendSuccess(await listPage(db, 'blogs', readPaging(request, 12), { status: 'published' }, (b) => b.status === 'published', (b) => visitorDoc('blogs', b)))
   }
   if (section === 'blogs' && id) {
     const blog = await findByIdOrSlug(db, 'blogs', id)
     if (!blog || blog.status !== 'published') throw notFound('Blog')
-    return sendSuccess(publicDoc(blog))
+    return sendSuccess(visitorDoc('blogs', blog))
   }
   return null
 }
@@ -399,7 +403,7 @@ async function dashboardStats(db, admin) {
     systemStatus: {
       database: db ? 'CONNECTED' : 'FALLBACK_LOCAL_JSON',
       cloudinary: process.env.CLOUDINARY_API_KEY ? 'CONFIGURED' : 'NOT_CONFIGURED',
-      smtp: process.env.SMTP_HOST ? 'CONFIGURED' : 'NOT_CONFIGURED'
+      smtp: emailReady() ? 'CONFIGURED' : 'NOT_CONFIGURED'
     }
   }
 }
@@ -562,6 +566,9 @@ async function adminRoute(request, db, method, [section, id]) {
   const allow = (roles) => requireAdmin(request, db, roles)
 
   switch (section) {
+    case 'session':
+      await allow(ALL_ROLES)
+      return method === 'GET' ? sendSuccess({ ok: true }) : null
     case 'dashboard': {
       const admin = await allow(ALL_ROLES)
       return id === 'stats' && method === 'GET' ? sendSuccess(await dashboardStats(db, admin)) : null
@@ -638,6 +645,10 @@ const SHOWN_ON_SITE = ['products', 'blogs', 'hero', 'gallery', 'settings']
 
 async function respond(request, segments) {
   const method = request.method
+  if (SHARED_API) { // this copy of the website has no API of its own
+    const refreshed = method === 'POST' && segments.join('/') === 'refresh' && await refreshPages(request)
+    return refreshed ? sendSuccess({ ok: true }) : noRoute()
+  }
 
   let db
   try {
@@ -649,16 +660,15 @@ async function respond(request, segments) {
   }
 
   try {
-    if (segments.length === 0 || segments[0] === 'root') return sendSuccess({ status: 'live', dbConnected: !!db })
-
     const isAdmin = segments[0] === 'admin'
     const response = isAdmin
       ? await adminRoute(request, db, method, segments.slice(1))
       : await publicRoute(request, db, method, segments)
-    if (!response) return sendError('NOT_FOUND', 'Route not found.', 404)
+    if (!response) return noRoute()
 
     if (isAdmin && method !== 'GET' && response.ok && SHOWN_ON_SITE.includes(segments[1])) {
       revalidatePath('/', 'layout') // show the change on the public pages now
+      await refreshWebsite(request)
     }
     return response
   } catch (err) {
@@ -670,12 +680,11 @@ async function respond(request, segments) {
 
 async function handle(request, { params }) {
   const { path = [] } = await params
-  const isPublicRead = request.method === 'GET' && path[0] !== 'admin'
-  return applyCors(request, await respond(request, path), isPublicRead)
+  return applyCors(request, await respond(request, path))
 }
 
 export async function OPTIONS(request) {
-  return applyCors(request, new NextResponse(null, { status: 204 }), false)
+  return applyCors(request, new NextResponse(null, { status: 204 }))
 }
 
 export { handle as GET, handle as POST, handle as PUT, handle as DELETE }

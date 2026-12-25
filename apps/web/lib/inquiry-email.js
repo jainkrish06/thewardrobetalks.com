@@ -3,10 +3,14 @@ import nodemailer from 'nodemailer'
 const escapeHtml = (value) => String(value ?? '')
   .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
 
+// True only when every email setting has been filled in.
+export const emailReady = () =>
+  ['SMTP_HOST', 'SMTP_PORT', 'SMTP_USER', 'SMTP_PASS', 'INQUIRY_TO'].every((name) => process.env[name])
+
 // Never throws: the enquiry is already saved, so a mail problem must not fail the request.
 export async function sendInquiryEmail(inquiry) {
   const { SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASS, INQUIRY_TO } = process.env
-  if (!SMTP_HOST || !SMTP_PORT || !SMTP_USER || !SMTP_PASS || !INQUIRY_TO) {
+  if (!emailReady()) {
     console.warn('SMTP is not configured, so the enquiry was saved but not emailed.')
     return
   }

@@ -9,6 +9,7 @@
 const { test, before, after } = require('node:test')
 const assert = require('node:assert/strict')
 const crypto = require('node:crypto')
+const http = require('node:http')
 const { MongoClient } = require('mongodb')
 const bcrypt = require('bcryptjs')
 const jwt = require('jsonwebtoken')
@@ -51,6 +52,11 @@ async function call(path, { method = 'GET', body, token, headers = {}, ip = newI
   try { json = JSON.parse(text) } catch {}
   return { status: res.status, headers: res.headers, json, text }
 }
+
+// fetch() always sends its own Sec-Fetch-Mode, so a typed address has to be imitated without it.
+const openInBrowser = (path) => new Promise((resolve, reject) => {
+  http.get(`${API_URL}/api${path}`, { headers: { 'Sec-Fetch-Mode': 'navigate' } }, (res) => { res.resume(); resolve(res.statusCode) }).on('error', reject)
+})
 
 const login = (email, password = PASSWORD, ip) => call('/auth/login', { method: 'POST', body: { email, password }, ip })
 
@@ -258,6 +264,47 @@ test('only our own sites may call the admin API from a browser', async () => {
   assert.equal(ok.headers.get('access-control-allow-origin'), ADMIN_ORIGIN)
   assert.match(ok.headers.get('access-control-allow-methods'), /DELETE/)
   assert.equal((await preflight('https://evil.example')).headers.get('access-control-allow-origin'), null)
-  const settings = await call('/settings', { headers: { Origin: ADMIN_ORIGIN } })
-  assert.equal(settings.headers.get('access-control-allow-origin'), '*')
+  const read = (origin) => call('/settings', { headers: { Origin: origin } })
+  assert.equal((await read('https://wardrobetalks.in')).headers.get('access-control-allow-origin'), 'https://wardrobetalks.in')
+  assert.equal((await read('https://evil.example')).headers.get('access-control-allow-origin'), null)
+})
+
+test('visitors never receive fields the website does not show', async () => {
+  const secret = { price: 95000, inStock: true, internalNote: 'private' }
+  const row = { title: 'Secret fields', description: 'd', category: 'Women', subcategory: 'Secret', images: [], published: true, createdAt: new Date() }
+  await db.collection('products').insertMany([
+    { ...row, ...secret, id: 'secret-1', slug: 'secret-1' }, { ...row, ...secret, id: 'secret-2', slug: 'secret-2' }
+  ])
+  await db.collection('blogs').insertOne({ ...secret, id: 'secret-b', slug: 'secret-b', title: 'B', content: 'c', status: 'published', createdAt: new Date() })
+  await db.collection('settings').updateOne({ id: 'main' }, { $set: { internalNote: 'private' } }, { upsert: true })
+  for (const path of ['/products?limit=100', '/products/secret-1', '/blogs', '/blogs/secret-b', '/hero', '/gallery', '/settings']) {
+    const { status, text } = await call(path)
+    assert.equal(status, 200, path)
+    assert.doesNotMatch(text, /price|inStock|internalNote|"published"|"_id"/, path)
+  }
+  const page = await fetch(`${API_URL}/product/secret-1`)
+  assert.equal(page.status, 200)
+  assert.doesNotMatch(await page.text(), /95000|inStock|internalNote/)
+  const admin = await call('/admin/products?q=Secret%20fields', { token: superToken })
+  assert.equal(admin.json.data.items[0].price, 95000, 'the admin still sees everything')
+})
+
+test('the API shows nothing to someone who types its address', async () => {
+  for (const path of ['', '/root', '/users', '/inquiries', '/health']) assert.equal((await call(path)).status, 404, path)
+  for (const path of ['/products', '/settings', '/hero', '/gallery', '/blogs']) {
+    assert.equal(await openInBrowser(path), 404, path)
+  }
+})
+
+test('only a signed-in admin passes the check used to refresh the website', async () => {
+  assert.equal((await call('/admin/session')).status, 401)
+  assert.equal((await call('/admin/session', { token: 'made-up' })).status, 401)
+  assert.equal((await call('/admin/session', { token: superToken })).status, 200)
+  assert.equal((await call('/refresh', { method: 'POST', token: superToken })).status, 404, 'the API itself has no refresh address')
+})
+
+test('email counts as set up only when every email setting is filled in', async () => {
+  const { json } = await call('/admin/dashboard/stats', { token: superToken })
+  const names = ['SMTP_HOST', 'SMTP_PORT', 'SMTP_USER', 'SMTP_PASS', 'INQUIRY_TO']
+  assert.equal(json.data.systemStatus.smtp, names.every((name) => process.env[name]) ? 'CONFIGURED' : 'NOT_CONFIGURED')
 })
