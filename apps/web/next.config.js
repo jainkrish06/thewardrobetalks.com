@@ -10,6 +10,8 @@ const nextConfig = {
   env: { NEXT_PUBLIC_ON_NETLIFY: process.env.NETLIFY ? '1' : '' },
   async redirects() {
     return [
+      // Netlify does this itself; other hosts do not.
+      { source: '/:path*', has: [{ type: 'host', value: 'www.wardrobetalks.in' }], destination: 'https://wardrobetalks.in/:path*', permanent: true },
       { source: '/favicon.ico', destination: '/icon.svg', permanent: true },
       { source: '/admin', destination: 'https://admin.wardrobetalks.in', permanent: false },
     ]
@@ -28,6 +30,7 @@ const nextConfig = {
       {
         source: '/(.*)',
         headers: [
+          ...(process.env.NETLIFY ? [] : [{ key: 'Strict-Transport-Security', value: 'max-age=31536000' }]), // Netlify adds its own
           { key: 'X-Frame-Options', value: 'SAMEORIGIN' },
           { key: 'X-Content-Type-Options', value: 'nosniff' },
           { key: 'Referrer-Policy', value: 'strict-origin-when-cross-origin' },

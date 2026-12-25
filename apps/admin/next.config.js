@@ -8,6 +8,7 @@ const nextConfig = {
       {
         source: '/(.*)',
         headers: [
+          ...(process.env.NETLIFY ? [] : [{ key: 'Strict-Transport-Security', value: 'max-age=31536000' }]), // Netlify adds its own
           { key: 'X-Frame-Options', value: 'DENY' },
           { key: 'X-Content-Type-Options', value: 'nosniff' },
           { key: 'Referrer-Policy', value: 'no-referrer' },
