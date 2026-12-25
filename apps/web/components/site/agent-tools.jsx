@@ -15,7 +15,8 @@ export function AgentTools() {
   latest.current = catalog
 
   useEffect(() => {
-    const context = navigator.modelContext
+    // Chrome 152 moved this from navigator to document.
+    const context = document.modelContext || navigator.modelContext
     if (!context?.registerTool) return
     const stop = new AbortController()
     const add = (tool) => {
