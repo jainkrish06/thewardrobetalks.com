@@ -83,8 +83,9 @@ export function applyCors(request, response, isPublicRead) {
   return response
 }
 
+// Netlify always sets its own header. Anywhere else a visitor could fake it, so it is ignored.
 export function clientIp(request) {
-  return request.headers.get('x-nf-client-connection-ip')
+  return (process.env.NEXT_PUBLIC_ON_NETLIFY && request.headers.get('x-nf-client-connection-ip'))
     || (request.headers.get('x-forwarded-for') || '').split(',')[0].trim()
     || 'unknown'
 }
