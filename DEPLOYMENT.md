@@ -6,7 +6,7 @@ This document explains how to deploy the customer lookbook website and the admin
 
 ## ☁️ Next.js Standalone Deployment (Recommended)
 
-The live sites run on Netlify: `wardrobe-talks-couture` (storefront and API, `apps/web`) and `wardrobe-talks-admin` (dashboard, `apps/admin`). Dependencies are installed with npm from `package-lock.json`.
+The live website and admin run on Hostinger (see section C). The API runs on Netlify in the project `wardrobe-talks-couture` (`apps/web`), and both sites depend on it. The Netlify project `wardrobe-talks-admin` is a spare copy of the admin. Dependencies are installed with npm from `package-lock.json`.
 
 ### A. Customer Website + API Backend (`wardrobetalks.in` / `api.wardrobetalks.in`)
 
@@ -63,18 +63,22 @@ Hostinger can run both apps as Node.js web apps (Node 22, Next.js), while the AP
 
 ## 🛠 DNS Records Mapping Configuration
 
-Log in to your Domain Registrar dashboard (e.g. GoDaddy, Namecheap) and configure:
+The records are managed in Hostinger (hPanel → Domains → wardrobetalks.in → DNS). The live values are:
 
 | Type | Name | Value | TTL | Purpose |
 |---|---|---|---|---|
-| A | `@` | Vercel/Netlify IP (e.g. `76.76.21.21` for Vercel) | Default | Points base domain to client site |
-| CNAME | `www` | `cname.vercel-dns.com.` | Default | Points www subdomain to client site |
-| CNAME | `api` | `cname.vercel-dns.com.` | Default | Maps API endpoint calls to Web backend |
-| CNAME | `admin` | `cname.vercel-dns.com.` | Default | Maps Admin dashboard subdomain |
+| ALIAS | `@` | `wardrobetalks.in.cdn.hstgr.net` | 300 | Website |
+| CNAME | `www` | `www.wardrobetalks.in.cdn.hstgr.net` | 300 | Forwards to the website |
+| CNAME | `admin` | `admin.wardrobetalks.in.cdn.hstgr.net` | 300 | Admin dashboard |
+
+The MX, SPF, DKIM and DMARC records belong to Hostinger email. Leave them as they are.
+
+To go back to Netlify: replace the `@` record with an A record `75.2.60.5`, point `www` to `wardrobe-talks-couture.netlify.app` and `admin` to `wardrobe-talks-admin.netlify.app`.
 
 ---
 
 ## ⚡ Caching
 
-* Public pages are built ahead of time and refreshed in the background at most every 5 minutes.
-* Saving a product, slide, gallery item, journal post or setting in the admin refreshes the public pages straight away.
+* On Hostinger, pages are built ahead of time and refreshed in the background about once a minute, so admin changes show within a minute or two.
+* On Netlify, pages are refreshed at most every 5 minutes.
+* Saving a product, slide, gallery item, journal post or setting in the admin refreshes the Netlify pages straight away.
