@@ -6,7 +6,6 @@ import { usePathname } from 'next/navigation'
 import { AnimatePresence } from 'framer-motion'
 import { Menu } from 'lucide-react'
 import { EmailLogo, MapLogo, PhoneLogo, WhatsAppLogo } from './brand-icons'
-import { AgentTools } from './agent-tools'
 import { useCatalog } from './catalog'
 import { MobileMenu } from './mobile-menu'
 import { normalizeUrl, SocialIcons, whatsappLink } from './ui'
@@ -107,7 +106,6 @@ export function SiteShell({ children }) {
   const [firstPath] = useState(pathname)
   return (
     <div className="min-h-screen">
-      <AgentTools />
       <Header settings={settings} />
       <main key={pathname} className={pathname === firstPath ? undefined : 'fade-up'}>{children}</main>
       <Footer settings={settings} hasJournal={blogs.length > 0} />
