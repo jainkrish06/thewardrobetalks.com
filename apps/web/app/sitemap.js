@@ -1,30 +1,22 @@
-const BASE = process.env.NEXT_PUBLIC_BASE_URL || 'https://wardrobetalks.com'
+import { getCatalog } from '@/lib/content'
+import { blogPath, productPath } from '@/lib/paths'
+import { SITE_URL } from '@/lib/site'
+
+export const revalidate = 3600
 
 export default async function sitemap() {
-  const now = new Date()
-  const staticPages = [
-    { url: BASE, lastModified: now, changeFrequency: 'daily', priority: 1 },
-    { url: `${BASE}/#women`, lastModified: now, changeFrequency: 'weekly', priority: 0.9 },
-    { url: `${BASE}/#men`, lastModified: now, changeFrequency: 'weekly', priority: 0.8 },
-    { url: `${BASE}/#celebrity`, lastModified: now, changeFrequency: 'weekly', priority: 0.8 },
-    { url: `${BASE}/#about`, lastModified: now, changeFrequency: 'monthly', priority: 0.7 },
-    { url: `${BASE}/#contact`, lastModified: now, changeFrequency: 'monthly', priority: 0.7 },
+  const catalog = await getCatalog()
+  const pages = ['', '/bridal', '/women', '/men', '/celebrity', '/about', '/contact'].map((path) => ({ url: `${SITE_URL}${path}` }))
+  if (!catalog) return pages
+
+  const entry = (path) => (item) => {
+    const changed = item.updatedAt || item.createdAt
+    return { url: `${SITE_URL}${path(item)}`, ...(changed ? { lastModified: new Date(changed) } : {}) }
+  }
+  return [
+    ...pages,
+    ...(catalog.blogs.length ? [{ url: `${SITE_URL}/journal` }] : []),
+    ...catalog.products.map(entry(productPath)),
+    ...catalog.blogs.map(entry(blogPath)),
   ]
-
-  try {
-    const res = await fetch(`${BASE}/api/products`, { cache: 'no-store' })
-    const products = await res.json()
-    if (Array.isArray(products)) {
-      products.forEach(p => {
-        staticPages.push({
-          url: `${BASE}/#product-${p.id}`,
-          lastModified: new Date(p.createdAt || now),
-          changeFrequency: 'monthly',
-          priority: 0.6,
-        })
-      })
-    }
-  } catch {}
-
-  return staticPages
 }

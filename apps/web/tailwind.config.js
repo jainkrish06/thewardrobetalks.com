@@ -17,6 +17,11 @@ module.exports = {
         }
       },
       extend: {
+        screens: {
+          compact: { raw: '(max-height: 600px)' },
+          tall: { raw: '(min-height: 780px)' },
+          short: { raw: '(max-height: 480px) and (orientation: landscape)' }
+        },
         colors: {
           border: 'hsl(var(--border))',
           input: 'hsl(var(--input))',

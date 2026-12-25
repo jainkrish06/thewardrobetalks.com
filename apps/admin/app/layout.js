@@ -17,6 +17,7 @@ import {
   X,
   Lock
 } from 'lucide-react'
+import { getApiUrl, getSiteUrl } from '@/lib/api'
 import './globals.css'
 
 export const AuthContext = createContext({
@@ -35,20 +36,7 @@ export default function RootLayout({ children }) {
   const [loginLoading, setLoginLoading] = useState(false)
   const [loginError, setLoginError] = useState('')
 
-  const getApiUrl = () => {
-    if (typeof window !== 'undefined' && window.location.hostname !== 'localhost' && window.location.hostname !== '127.0.0.1') {
-      return 'https://wardrobe-talks-couture.netlify.app'
-    }
-    return process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3000'
-  }
   const apiUrl = getApiUrl()
-
-  const getSiteUrl = () => {
-    if (typeof window !== 'undefined' && window.location.hostname !== 'localhost' && window.location.hostname !== '127.0.0.1') {
-      return 'https://wardrobe-talks-couture.netlify.app'
-    }
-    return process.env.NEXT_PUBLIC_SITE_URL || 'http://localhost:3000'
-  }
 
   useEffect(() => {
     try {
@@ -91,8 +79,6 @@ export default function RootLayout({ children }) {
         const u = { name: data.data.name, role: data.data.role, email: loginForm.email }
         localStorage.setItem('wt_admin_token', data.data.token)
         localStorage.setItem('wt_admin_user', JSON.stringify(u))
-        // Set session cookie for matching port API requests
-        document.cookie = `wt_session=${data.data.token}; max-age=604800; path=/; sameSite=Lax`
         setToken(data.data.token)
         setUser(u)
         toast.success(`Welcome back, ${u.name}!`)
@@ -120,9 +106,10 @@ export default function RootLayout({ children }) {
       headers
     })
     const data = await res.json()
-    if (!res.ok && (res.status === 401 || res.status === 403)) {
+    // A 403 only means this role may not open that page, so the person stays signed in.
+    if (res.status === 401) {
       logout()
-      throw new Error('Session expired or unauthorized.')
+      throw new Error('Session expired. Please sign in again.')
     }
     return data
   }
@@ -161,7 +148,7 @@ export default function RootLayout({ children }) {
                 <input
                   required
                   type="email"
-                  placeholder="name@wardrobetalks.com"
+                  placeholder="name@wardrobetalks.in"
                   value={loginForm.email}
                   onChange={e => setLoginForm({ ...loginForm, email: e.target.value })}
                   className="w-full px-4 py-3 bg-slate-900 border border-slate-700 rounded-lg text-sm text-white focus:outline-none focus:border-[#C6A972]/80 transition"

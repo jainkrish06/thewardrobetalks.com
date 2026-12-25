@@ -1,1305 +1,681 @@
-import { MongoClient, ObjectId } from 'mongodb'
-import { v4 as uuidv4 } from 'uuid'
+import { randomUUID } from 'crypto'
+import { revalidatePath } from 'next/cache'
 import { NextResponse } from 'next/server'
-import fs from 'fs'
-import path from 'path'
-import jwt from 'jsonwebtoken'
 import bcrypt from 'bcryptjs'
 import { v2 as cloudinary } from 'cloudinary'
-import nodemailer from 'nodemailer'
+import { getDb } from '@/lib/mongo'
+import { readBackupFile, readLocal, writeLocal } from '@/lib/local-store'
+import { listPublicGallery, matchId, publicDoc } from '@/lib/content'
+import { slugify } from '@/lib/paths'
+import { DEFAULT_SETTINGS } from '@/lib/site'
+import { sendInquiryEmail } from '@/lib/inquiry-email'
+import { ApiError, applyCors, clearAttempts, clientIp, requireAdmin, signSession, tooManyAttempts } from '@/lib/api-security'
 
-// Cloudinary config
+export const runtime = 'nodejs'
+export const dynamic = 'force-dynamic'
+
 cloudinary.config({
   cloud_name: process.env.CLOUDINARY_CLOUD_NAME,
   api_key: process.env.CLOUDINARY_API_KEY,
   api_secret: process.env.CLOUDINARY_API_SECRET
 })
 
-let client
-let db
-let seeded = false
+const ALL_ROLES = ['SUPER_ADMIN', 'CONTENT_MANAGER', 'INQUIRY_MANAGER']
+const CONTENT_ROLES = ['SUPER_ADMIN', 'CONTENT_MANAGER']
+const INQUIRY_ROLES = ['SUPER_ADMIN', 'INQUIRY_MANAGER']
+const INQUIRY_STATUSES = ['NEW', 'CONTACTED', 'IN_PROGRESS', 'CLOSED']
+const IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/gif', 'image/webp', 'image/heic', 'image/heif', 'image/avif']
+const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
+const MIN_PASSWORD = 8
+const LOGIN_WINDOW = 15 * 60
+const INQUIRY_WINDOW = 10 * 60
 
-async function connectToMongo() {
-  const url = process.env.MONGO_URL
-  if (!url) {
-    console.warn('⚠️ connectToMongo: No MONGO_URL specified in environment.')
-    return null
-  }
-  
-  if (!client) {
-    try {
-      client = new MongoClient(url, {
-        serverSelectionTimeoutMS: 5000,
-        connectTimeoutMS: 5000,
-        maxPoolSize: 10,
-        minPoolSize: 1
-      })
-      await client.connect()
-      console.log('✅ Connected to MongoDB successfully.')
-    } catch (err) {
-      console.error('❌ Failed to connect to MongoDB:', err.message)
-      client = null
-      return null
-    }
-  }
-  if (!db && client) {
-    db = client.db(process.env.DB_NAME || 'wardrobe_talks')
-  }
-  return db
+// The only fields an admin form may write to each collection.
+const FIELDS = {
+  products: ['title', 'slug', 'description', 'category', 'subcategory', 'fabric', 'occasion', 'designerNotes', 'images', 'featured', 'published', 'displayOrder', 'seoTitle', 'seoDescription'],
+  heroSlides: ['kicker', 'title', 'subtitle', 'image', 'ctaLabel', 'ctaTarget', 'order', 'active'],
+  gallery: ['image', 'caption', 'alt', 'link', 'order', 'published'],
+  blogs: ['title', 'slug', 'excerpt', 'content', 'cover', 'status', 'seoTitle', 'seoDescription'],
+  settings: Object.keys(DEFAULT_SETTINGS)
 }
 
-const AUTH_SECRET = process.env.AUTH_SECRET || 'local_auth_secret_secure_key_12345'
+/* ------------------------------ Helpers ------------------------------ */
 
-function escapeRegex(string) {
-  if (typeof string !== 'string') return ''
-  return string.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-}
-
-// Response Formatter Helpers
 function sendSuccess(data, status = 200, cacheSeconds = 0) {
   const res = NextResponse.json({ success: true, data }, { status })
-  if (cacheSeconds > 0) {
-    res.headers.set('Cache-Control', 'public, s-maxage=' + cacheSeconds + ', stale-while-revalidate=' + (cacheSeconds * 3))
-  }
-  return handleCORS(res)
+  res.headers.set('Cache-Control', cacheSeconds > 0
+    ? `public, s-maxage=${cacheSeconds}, stale-while-revalidate=${cacheSeconds * 3}`
+    : 'no-store')
+  return res
 }
 
 function sendError(code, message, status = 400) {
-  return handleCORS(NextResponse.json({
-    success: false,
-    error: { code, message }
-  }, { status }))
+  const res = NextResponse.json({ success: false, error: { code, message } }, { status })
+  res.headers.set('Cache-Control', 'no-store')
+  return res
 }
 
-function handleCORS(response) {
-  response.headers.set('Access-Control-Allow-Origin', '*')
-  response.headers.set('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS')
-  response.headers.set('Access-Control-Allow-Headers', 'Content-Type, Authorization')
-  response.headers.set('Access-Control-Allow-Credentials', 'true')
-  return response
+const invalid = (message) => new ApiError(400, 'VALIDATION_ERROR', message)
+const notFound = (what) => new ApiError(404, 'NOT_FOUND', `${what} not found.`)
+
+async function readJson(request) {
+  let body = null
+  try { body = await request.json() } catch {}
+  if (!body || typeof body !== 'object' || Array.isArray(body)) throw invalid('The request could not be read.')
+  return body
 }
 
-export async function OPTIONS() {
-  return handleCORS(new NextResponse(null, { status: 200 }))
+function pick(body, fields) {
+  const out = {}
+  for (const field of fields) if (body[field] !== undefined) out[field] = body[field]
+  return out
 }
 
-// Token/Role Validation
-function verifyAdmin(request, requiredRoles = []) {
-  let token = null
-  const authHeader = request.headers.get('authorization')
-  if (authHeader && authHeader.startsWith('Bearer ')) {
-    token = authHeader.substring(7)
+function readPaging(request, defaultLimit) {
+  const params = new URL(request.url).searchParams
+  const number = (name, fallback) => {
+    const value = parseInt(params.get(name), 10)
+    return value > 0 ? value : fallback
   }
-  if (!token) {
-    const cookie = request.cookies.get('wt_session')
-    if (cookie) token = cookie.value
-  }
-
-  if (!token) {
-  console.error('🔑 verifyAdmin: No token found')
-  throw new Error('UNAUTHORIZED')
+  const page = Math.min(number('page', 1), 10000)
+  const limit = Math.min(number('limit', defaultLimit), 100)
+  return { params, page, limit, skip: (page - 1) * limit }
 }
 
+const escapeRegex = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+const contains = (text) => ({ $regex: escapeRegex(text.slice(0, 200)), $options: 'i' })
+const newestFirst = (a, b) => new Date(b.createdAt || 0) - new Date(a.createdAt || 0)
+const byOrder = (a, b) => (a.order || 0) - (b.order || 0)
+
+// One page of a collection, newest first. `query` is for MongoDB and `filter` for local files.
+async function listPage(db, collection, paging, query, filter) {
+  const { page, limit, skip } = paging
+  let items, total
+  if (db) {
+    [total, items] = await Promise.all([
+      db.collection(collection).countDocuments(query),
+      db.collection(collection).find(query).sort({ createdAt: -1 }).skip(skip).limit(limit).toArray()
+    ])
+  } else {
+    const rows = readLocal(collection).filter(filter).sort(newestFirst)
+    total = rows.length
+    items = rows.slice(skip, skip + limit)
+  }
+  return { items: items.map(publicDoc), total, page, limit, pages: Math.ceil(total / limit) }
+}
+
+async function listOrdered(db, collection) {
+  const rows = db
+    ? await db.collection(collection).find({}).sort({ order: 1, createdAt: 1 }).toArray()
+    : [...readLocal(collection)].sort(byOrder)
+  return rows.map(publicDoc)
+}
+
+async function findById(db, collection, id) {
+  return db
+    ? db.collection(collection).findOne(matchId(id))
+    : readLocal(collection).find((row) => row.id === id) || null
+}
+
+async function findByIdOrSlug(db, collection, value) {
+  return db
+    ? db.collection(collection).findOne({ $or: [matchId(value), { slug: value }] })
+    : readLocal(collection).find((row) => row.id === value || row.slug === value) || null
+}
+
+async function insertRow(db, collection, doc) {
+  if (db) await db.collection(collection).insertOne({ ...doc })
+  else writeLocal(collection, [...readLocal(collection), doc])
+  return doc
+}
+
+async function updateRow(db, collection, id, changes, label) {
+  if (Object.keys(changes).length === 0) throw invalid('Nothing to update.')
+  if (db) {
+    const result = await db.collection(collection).updateOne(matchId(id), { $set: changes })
+    if (result.matchedCount === 0) throw notFound(label)
+    return
+  }
+  const rows = readLocal(collection)
+  if (!rows.some((row) => row.id === id)) throw notFound(label)
+  writeLocal(collection, rows.map((row) => (row.id === id ? { ...row, ...changes } : row)))
+}
+
+async function deleteRow(db, collection, id, label) {
+  if (db) {
+    const result = await db.collection(collection).deleteOne(matchId(id))
+    if (result.deletedCount === 0) throw notFound(label)
+    return
+  }
+  const rows = readLocal(collection)
+  const left = rows.filter((row) => row.id !== id)
+  if (left.length === rows.length) throw notFound(label)
+  writeLocal(collection, left)
+}
+
+async function uniqueSlug(db, collection, text) {
+  const base = slugify(text)
+  for (let n = 0; ; n++) {
+    const slug = n === 0 ? base : `${base}-${n}`
+    const taken = db
+      ? await db.collection(collection).findOne({ slug }, { projection: { _id: 1 } })
+      : readLocal(collection).some((row) => row.slug === slug)
+    if (!taken) return slug
+  }
+}
+
+// Works out the slug to save when an item is edited.
+async function editedSlug(db, collection, existing, changes) {
+  if (changes.slug) {
+    return changes.slug === existing.slug || slugify(changes.slug) === existing.slug
+      ? existing.slug
+      : uniqueSlug(db, collection, changes.slug)
+  }
+  const titleChanged = changes.title && changes.title !== existing.title
+  return !existing.slug || titleChanged ? uniqueSlug(db, collection, changes.title || existing.title) : existing.slug
+}
+
+// A picture sent as base64 text is moved to Cloudinary so it never bloats the database.
+async function storeImage(image) {
+  if (typeof image !== 'string' || !image.startsWith('data:') || !process.env.CLOUDINARY_API_KEY) return image
   try {
-    const decoded = jwt.verify(token, AUTH_SECRET)
-    if (!decoded || !decoded.role) throw new Error('UNAUTHORIZED')
-    if (requiredRoles.length > 0 && !requiredRoles.includes(decoded.role)) {
-      throw new Error('FORBIDDEN')
-    }
-    return decoded
+    const result = await cloudinary.uploader.upload(image, { folder: 'wardrobe_talks', resource_type: 'image' })
+    return result.secure_url
   } catch (err) {
-    if (err.message === 'FORBIDDEN') throw err
-    throw new Error('UNAUTHORIZED')
+    console.error('Could not move an inline image to Cloudinary:', err.message)
+    return image
   }
 }
 
-// Flat-file Database Fallback Helpers
-function getInMemoryStore() {
-  if (!global.inMemoryStore) {
-    global.inMemoryStore = {}
-  }
-  return global.inMemoryStore
-}
-
-function readBackupData(collectionName) {
-  const store = getInMemoryStore()
-  if (store[collectionName] !== undefined && Array.isArray(store[collectionName])) {
-    return store[collectionName]
-  }
-
-  const pathsToTry = [
-    '/tmp/db_backup.json',
-    path.join(process.cwd(), 'db_backup.json'),
-    path.join(process.cwd(), 'apps', 'web', 'db_backup.json'),
-    path.join(process.cwd(), '..', 'db_backup.json'),
-    path.join(__dirname, 'db_backup.json'),
-    path.join(__dirname, '..', '..', '..', '..', '..', 'db_backup.json')
-  ]
-
-  for (const backupPath of pathsToTry) {
-    try {
-      if (fs.existsSync(backupPath)) {
-        const backupData = JSON.parse(fs.readFileSync(backupPath, 'utf8'))
-        if (backupData && backupData[collectionName]) {
-          store[collectionName] = backupData[collectionName]
-          return store[collectionName]
-        }
-      }
-    } catch (err) {
-      console.error(`Failed to read backup from ${backupPath}:`, err)
-    }
-  }
-
-  store[collectionName] = []
-  return store[collectionName]
-}
-
-function writeBackupData(collectionName, data) {
-  const store = getInMemoryStore()
-  store[collectionName] = data
-
-  const pathsToTry = [
-    '/tmp/db_backup.json',
-    path.join(process.cwd(), 'db_backup.json')
-  ]
-
-  for (const backupPath of pathsToTry) {
-    try {
-      let backupContent = {}
-      if (fs.existsSync(backupPath)) {
-        try {
-          backupContent = JSON.parse(fs.readFileSync(backupPath, 'utf8'))
-        } catch (e) {}
-      }
-      backupContent[collectionName] = data
-      fs.writeFileSync(backupPath, JSON.stringify(backupContent, null, 2), 'utf8')
-      break
-    } catch (err) {
-      // Ignore write failures on read-only serverless file systems
-    }
-  }
-}
-
-// Helper to generate unique slugs
-async function generateUniqueSlug(db, collectionName, title, originalSlug) {
-  let slug = originalSlug || title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '')
-  if (!slug) slug = 'unnamed'
-  let count = 0
-  let uniqueSlug = slug
-  while (true) {
-    let exists = false
-    if (db) {
-      try {
-        exists = await db.collection(collectionName).findOne({ slug: uniqueSlug })
-      } catch (e) {
-        exists = false
-      }
-    } else {
-      const localData = readBackupData(collectionName)
-      exists = Array.isArray(localData) && localData.some(item => item && item.slug === uniqueSlug)
-    }
-    if (!exists) return uniqueSlug
-    count++
-    uniqueSlug = `${slug}-${count}`
-  }
-}
-
-// Stream upload logic for files
-async function uploadToCloudinary(fileBuffer, mimeType) {
+function uploadToCloudinary(buffer) {
   return new Promise((resolve, reject) => {
-    const uploadStream = cloudinary.uploader.upload_stream(
-      {
-        folder: 'wardrobe_talks',
-        resource_type: 'auto'
-      },
-      (error, result) => {
-        if (error) reject(error)
-        else resolve(result)
-      }
-    )
-    uploadStream.end(fileBuffer)
+    cloudinary.uploader.upload_stream({ folder: 'wardrobe_talks', resource_type: 'image' }, (error, result) => {
+      if (error) reject(error)
+      else resolve(result)
+    }).end(buffer)
   })
 }
 
-// Inquiry Email Forwarder
-async function sendInquiryEmail(inquiry) {
-  const { SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASS, INQUIRY_TO } = process.env
-  if (!SMTP_HOST || !SMTP_PORT || !SMTP_USER || !SMTP_PASS || !INQUIRY_TO) {
-    console.log('SMTP config missing, skipping inquiry email forwarding.')
-    return
-  }
+let setupDone = false
 
-  try {
-    const transporter = nodemailer.createTransport({
-      host: SMTP_HOST,
-      port: parseInt(SMTP_PORT, 10),
-      secure: parseInt(SMTP_PORT, 10) === 465,
-      auth: { user: SMTP_USER, pass: SMTP_PASS }
-    })
+// First-time database setup. It runs at sign-in rather than on page views, because
+// doing it for every new server instance made the first visitors wait.
+async function ensureSetup(db) {
+  if (setupDone) return
+  setupDone = true
 
-    const mailOptions = {
-      from: `"Wardrobe Talks" <${SMTP_USER}>`,
-      to: INQUIRY_TO,
-      subject: `New Lookbook Enquiry from ${inquiry.name}`,
-      text: `
-Name: ${inquiry.name}
-Email: ${inquiry.email}
-Phone: ${inquiry.phone || 'N/A'}
-Message: ${inquiry.message}
-Product: ${inquiry.productTitle || 'N/A'}
-Date: ${new Date(inquiry.createdAt).toLocaleString()}
-`,
-      html: `
-<h3>New Lookbook Enquiry Received</h3>
-<p><strong>Name:</strong> ${inquiry.name}</p>
-<p><strong>Email:</strong> ${inquiry.email}</p>
-<p><strong>Phone:</strong> ${inquiry.phone || 'N/A'}</p>
-<p><strong>Product Interest:</strong> ${inquiry.productTitle || 'N/A'}</p>
-<p><strong>Message:</strong> ${inquiry.message}</p>
-<p><strong>Date:</strong> ${new Date(inquiry.createdAt).toLocaleString()}</p>
-`
-    }
-    await transporter.sendMail(mailOptions)
-    console.log(`Successfully forwarded inquiry to ${INQUIRY_TO}`)
-  } catch (err) {
-    console.error('SMTP Error sending inquiry email:', err.message)
-  }
-}
+  const index = (collection, keys, options) => db.collection(collection).createIndex(keys, options)
+  const results = await Promise.allSettled([
+    index('products', { slug: 1 }, { unique: true, sparse: true }),
+    index('products', { createdAt: -1 }),
+    index('blogs', { slug: 1 }, { unique: true, sparse: true }),
+    index('blogs', { status: 1, createdAt: -1 }),
+    index('inquiries', { status: 1 }),
+    index('inquiries', { createdAt: -1 }),
+    index('admins', { email: 1 }, { unique: true }),
+    index('rateLimits', { expiresAt: 1 }, { expireAfterSeconds: 0 })
+  ])
+  for (const r of results) if (r.status === 'rejected') console.warn('Database index not created:', r.reason.message)
 
-// Database Seeder
-async function seedProducts(db) {
-  if (seeded) return
-  seeded = true
-
-  try {
-    // Indexes
-    await db.collection('products').createIndex({ slug: 1 }, { unique: true, sparse: true })
-    await db.collection('products').createIndex({ category: 1 })
-    await db.collection('products').createIndex({ featured: 1 })
-    await db.collection('products').createIndex({ published: 1 })
-    await db.collection('products').createIndex({ createdAt: -1 })
-    await db.collection('blogs').createIndex({ slug: 1 }, { unique: true, sparse: true })
-    await db.collection('blogs').createIndex({ status: 1 })
-    await db.collection('blogs').createIndex({ createdAt: -1 })
-    await db.collection('inquiries').createIndex({ status: 1 })
-    await db.collection('inquiries').createIndex({ createdAt: -1 })
-    await db.collection('admins').createIndex({ email: 1 }, { unique: true })
-  } catch (e) {
-    console.log('Database indexes verification completed with warnings.')
-  }
-
-  // Seed default admin if none exist
-  const adminsCount = await db.collection('admins').countDocuments()
-  if (adminsCount === 0) {
+  const { ADMIN_EMAIL, ADMIN_PASSWORD } = process.env
+  if (ADMIN_EMAIL && ADMIN_PASSWORD?.length >= MIN_PASSWORD && !(await db.collection('admins').findOne({}))) {
     await db.collection('admins').insertOne({
-      id: uuidv4(),
-      email: 'admin@wardrobetalks.com',
-      passwordHash: bcrypt.hashSync('wardrobe@2025', 10),
+      id: randomUUID(),
+      email: ADMIN_EMAIL.toLowerCase(),
+      passwordHash: await bcrypt.hash(ADMIN_PASSWORD, 10),
       role: 'SUPER_ADMIN',
       name: 'Super Admin',
       createdAt: new Date()
     })
   }
 
-  let backupData = null
-  try {
-    const pathsToTry = [
-      path.join(process.cwd(), 'db_backup.json'),
-      path.join(process.cwd(), 'apps', 'web', 'db_backup.json'),
-      path.join(process.cwd(), '..', 'db_backup.json'),
-      path.join(__dirname, 'db_backup.json'),
-      path.join(__dirname, '..', '..', '..', '..', '..', 'db_backup.json')
-    ]
-    for (const backupPath of pathsToTry) {
-      if (fs.existsSync(backupPath)) {
-        backupData = JSON.parse(fs.readFileSync(backupPath, 'utf8'))
-        if (backupData) break
-      }
-    }
-  } catch (err) {
-    console.error('Failed to read db_backup.json:', err)
+  const backup = readBackupFile() || {}
+  for (const collection of ['settings', 'products', 'blogs', 'gallery', 'heroSlides']) {
+    if (!backup[collection]?.length || (await db.collection(collection).findOne({}))) continue
+    await db.collection(collection).insertMany(backup[collection].map(({ _id, ...row }) => (
+      collection === 'settings' ? row : { ...row, createdAt: row.createdAt ? new Date(row.createdAt) : new Date() }
+    )))
   }
-
-  if (backupData) {
-    const settingsCount = await db.collection('settings').countDocuments()
-    if (settingsCount === 0 && backupData.settings && backupData.settings.length > 0) {
-      await db.collection('settings').insertMany(backupData.settings.map(({ _id, ...s }) => s))
-    }
-    const productsCount = await db.collection('products').countDocuments()
-    if (productsCount === 0 && backupData.products && backupData.products.length > 0) {
-      await db.collection('products').insertMany(backupData.products.map(({ _id, ...p }) => ({
-        ...p,
-        createdAt: p.createdAt ? new Date(p.createdAt) : new Date(),
-        slug: p.slug || p.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '')
-      })))
-    }
-    const blogsCount = await db.collection('blogs').countDocuments()
-    if (blogsCount === 0 && backupData.blogs && backupData.blogs.length > 0) {
-      await db.collection('blogs').insertMany(backupData.blogs.map(({ _id, ...b }) => ({
-        ...b,
-        createdAt: b.createdAt ? new Date(b.createdAt) : new Date(),
-        slug: b.slug || b.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '')
-      })))
-    }
-    const galleryCount = await db.collection('gallery').countDocuments()
-    if (galleryCount === 0 && backupData.gallery && backupData.gallery.length > 0) {
-      await db.collection('gallery').insertMany(backupData.gallery.map(({ _id, ...g }) => ({
-        ...g,
-        createdAt: g.createdAt ? new Date(g.createdAt) : new Date()
-      })))
-    }
-    const heroSlidesCount = await db.collection('heroSlides').countDocuments()
-    if (heroSlidesCount === 0 && backupData.heroSlides && backupData.heroSlides.length > 0) {
-      await db.collection('heroSlides').insertMany(backupData.heroSlides.map(({ _id, ...h }) => ({
-        ...h,
-        createdAt: h.createdAt ? new Date(h.createdAt) : new Date()
-      })))
-    }
-    return
-  }
-
-  // Fallback Seeder defaults
-  const defaultSettings = {
-    whatsappNumber: '+919885525611',
-    whatsappCommunity: 'https://chat.whatsapp.com/KwfqIRFfq9TIR3O657M0EZ',
-    instagramUrl: 'https://www.instagram.com/wardrobe.talks?utm_source=ig_web_button_share_sheet&igsh=ZDNlZDc0MzIxNw==',
-    facebookUrl: '',
-    youtubeUrl: '',
-    inquiryEmail: '',
-    storeAddress: '12, Linking Road, Bandra West, Mumbai 400050',
-    storeMapsUrl: 'https://www.google.com/maps/search/?api=1&query=12+Linking+Road+Bandra+West+Mumbai+400050',
-    brandTagline: 'Where threads tell stories.',
-    heroHeadline: 'Couture, Quietly Spoken.',
-    heroSubtext: 'A Hydrabad atelier crafting heirloom Indian wear since 2020.',
-  }
-  const exists = await db.collection('settings').findOne({ id: 'main' })
-  if (!exists) {
-    await db.collection('settings').insertOne({ id: 'main', ...defaultSettings })
+  if (!(await db.collection('settings').findOne({ id: 'main' }))) {
+    await db.collection('settings').insertOne({ id: 'main', ...DEFAULT_SETTINGS })
   }
 }
 
-async function handleRoute(request, { params }) {
-  const { path = [] } = params
-  const route = `/${path.join('/')}`
+/* ------------------------------ Public routes ------------------------------ */
+
+// Compared against when an account does not exist, so both cases take the same time.
+const NO_ACCOUNT_HASH = bcrypt.hashSync(randomUUID(), 10)
+
+async function login(request, db) {
+  const { email, password } = await readJson(request)
+  if (typeof email !== 'string' || typeof password !== 'string' || !email || !password) {
+    throw invalid('Email and password are required.')
+  }
+
+  const attempts = `login:${clientIp(request)}`
+  if (await tooManyAttempts(db, attempts, 10, LOGIN_WINDOW)) {
+    return sendError('RATE_LIMITED', 'Too many sign-in attempts. Please wait 15 minutes and try again.', 429)
+  }
+  if (db) await ensureSetup(db)
+
+  const address = email.trim().toLowerCase()
+  const admin = db
+    ? await db.collection('admins').findOne({ email: address })
+    : readLocal('admins').find((a) => a.email === address)
+  const matches = await bcrypt.compare(password, admin?.passwordHash || NO_ACCOUNT_HASH)
+  if (!admin || !matches) return sendError('UNAUTHORIZED', 'Invalid email or password.', 401)
+
+  await clearAttempts(db, attempts, LOGIN_WINDOW)
+  const token = signSession(admin)
+  const response = sendSuccess({ token, role: admin.role, name: admin.name })
+  response.cookies.set('wt_session', token, {
+    httpOnly: true, secure: true, sameSite: 'lax', maxAge: 60 * 60 * 24 * 7, path: '/'
+  })
+  return response
+}
+
+async function createInquiry(request, db) {
+  const body = await readJson(request)
+  const text = (field, max) => {
+    const value = body[field] ?? ''
+    if (typeof value !== 'string' || value.length > max) throw invalid(`Please check the ${field} field.`)
+    return value.trim()
+  }
+  const inquiry = {
+    id: randomUUID(),
+    name: text('name', 120),
+    email: text('email', 200),
+    phone: text('phone', 40),
+    message: text('message', 5000),
+    productId: text('productId', 100),
+    productTitle: text('productTitle', 200),
+    status: 'NEW',
+    createdAt: new Date()
+  }
+  if (!inquiry.name || !inquiry.email || !inquiry.message) throw invalid('Please fill in your name, email and message.')
+  if (!EMAIL_PATTERN.test(inquiry.email)) throw invalid('Please enter a valid email address.')
+
+  if (await tooManyAttempts(db, `inquiry:${clientIp(request)}`, 20, INQUIRY_WINDOW)) {
+    return sendError('RATE_LIMITED', 'Too many enquiries were sent. Please try again in a few minutes.', 429)
+  }
+  await insertRow(db, 'inquiries', inquiry)
+  // Waited for, because a serverless function can be stopped once it has replied.
+  await sendInquiryEmail(inquiry)
+  return sendSuccess({ ok: true, id: inquiry.id }, 201)
+}
+
+async function galleryImage(db, id) {
+  const item = await findById(db, 'gallery', id)
+  const match = /^data:([a-z]+\/[a-z0-9.+-]+);base64,(.+)$/s.exec(item?.image || '')
+  if (!match || item.published === false || !IMAGE_TYPES.includes(match[1])) throw notFound('Image')
+  return new NextResponse(Buffer.from(match[2], 'base64'), {
+    headers: { 'Content-Type': match[1], 'Cache-Control': 'public, max-age=31536000, immutable' }
+  })
+}
+
+async function publicRoute(request, db, method, [section, id, extra]) {
+  if (section === 'auth' && id === 'login' && method === 'POST') return login(request, db)
+  if (section === 'inquiries' && !id && method === 'POST') return createInquiry(request, db)
+  if (method !== 'GET') return null
+
+  if (section === 'settings' && !id) {
+    const settings = db
+      ? await db.collection('settings').findOne({ id: 'main' })
+      : readLocal('settings').find((s) => s.id === 'main')
+    return sendSuccess(settings ? publicDoc(settings) : {})
+  }
+
+  if (section === 'products' && !id) {
+    const paging = readPaging(request, 40)
+    const query = { published: { $ne: false } }
+    for (const field of ['category', 'subcategory']) if (paging.params.get(field)) query[field] = paging.params.get(field)
+    if (paging.params.get('featured') === 'true') query.featured = true
+    return sendSuccess(await listPage(db, 'products', paging, query, (p) =>
+      p.published !== false
+      && (!query.category || p.category === query.category)
+      && (!query.subcategory || p.subcategory === query.subcategory)
+      && (!query.featured || p.featured)), 200, 60)
+  }
+
+  if (section === 'products' && id) {
+    const product = await findByIdOrSlug(db, 'products', id)
+    if (!product || product.published === false) throw notFound('Product')
+    const related = db
+      ? await db.collection('products').find({ subcategory: product.subcategory, _id: { $ne: product._id }, published: { $ne: false } }).limit(4).toArray()
+      : readLocal('products').filter((p) => p.subcategory === product.subcategory && p.id !== product.id && p.published !== false).slice(0, 4)
+    return sendSuccess({ ...publicDoc(product), related: related.map(publicDoc) })
+  }
+
+  if (section === 'hero' && !id) {
+    return sendSuccess((await listOrdered(db, 'heroSlides')).filter((h) => h.active !== false), 200, 60)
+  }
+
+  if (section === 'gallery' && !id) return sendSuccess(await listPublicGallery(db), 200, 60)
+  if (section === 'media' && id === 'gallery' && extra) return galleryImage(db, extra)
+
+  if (section === 'blogs' && !id) {
+    return sendSuccess(await listPage(db, 'blogs', readPaging(request, 12), { status: 'published' }, (b) => b.status === 'published'), 200, 60)
+  }
+  if (section === 'blogs' && id) {
+    const blog = await findByIdOrSlug(db, 'blogs', id)
+    if (!blog || blog.status !== 'published') throw notFound('Blog')
+    return sendSuccess(publicDoc(blog))
+  }
+  return null
+}
+
+/* ------------------------------ Admin routes ------------------------------ */
+
+async function dashboardStats(db, admin) {
+  const rows = async (collection, query, filter) => (db
+    ? db.collection(collection).countDocuments(query)
+    : readLocal(collection).filter(filter).length)
+  const recent = async (collection) => (db
+    ? db.collection(collection).find({}).sort({ createdAt: -1 }).limit(5).toArray()
+    : [...readLocal(collection)].sort(newestFirst).slice(0, 5))
+  const everything = () => true
+
+  const [totalProducts, categories, featuredProducts, totalInquiries, newInquiries, publishedBlogs, galleryImages, recentInquiries, recentProducts] = await Promise.all([
+    rows('products', {}, everything),
+    db ? db.collection('products').distinct('category') : [...new Set(readLocal('products').map((p) => p.category))],
+    rows('products', { featured: true }, (p) => p.featured),
+    rows('inquiries', {}, everything),
+    rows('inquiries', { status: 'NEW' }, (i) => i.status === 'NEW'),
+    rows('blogs', { status: 'published' }, (b) => b.status === 'published'),
+    rows('gallery', {}, everything),
+    INQUIRY_ROLES.includes(admin.role) ? recent('inquiries') : [],
+    recent('products')
+  ])
+  return {
+    totalProducts,
+    totalCollections: categories.length,
+    featuredProducts,
+    totalInquiries,
+    newInquiries,
+    publishedBlogs,
+    galleryImages,
+    recentInquiries: recentInquiries.map(publicDoc),
+    recentProducts: recentProducts.map(publicDoc),
+    systemStatus: {
+      database: db ? 'CONNECTED' : 'FALLBACK_LOCAL_JSON',
+      cloudinary: process.env.CLOUDINARY_API_KEY ? 'CONFIGURED' : 'NOT_CONFIGURED',
+      smtp: process.env.SMTP_HOST ? 'CONFIGURED' : 'NOT_CONFIGURED'
+    }
+  }
+}
+
+async function uploadImage(request) {
+  const file = (await request.formData()).get('file')
+  if (!file || typeof file === 'string') throw invalid('No file was provided.')
+  if (file.size > 10 * 1024 * 1024) throw invalid('File size exceeds limit of 10MB.')
+  if (!IMAGE_TYPES.includes(file.type)) {
+    throw invalid('Invalid file type. Only JPEG, PNG, GIF, WEBP, HEIC, and AVIF images are allowed.')
+  }
+  try {
+    const result = await uploadToCloudinary(Buffer.from(await file.arrayBuffer()))
+    return sendSuccess({
+      url: result.secure_url,
+      publicId: result.public_id,
+      format: result.format,
+      width: result.width,
+      height: result.height
+    })
+  } catch (err) {
+    console.error('Cloudinary upload failure:', err.message)
+    return sendError('IMAGE_UPLOAD_FAILED', 'The image could not be uploaded. Please try again.', 500)
+  }
+}
+
+// Products and blogs: a paged list, and items that have a slug.
+async function sluggedRoute(request, db, method, id, { collection, label, defaults, listQuery, listFilter }) {
+  if (!id && method === 'GET') {
+    const paging = readPaging(request, 20)
+    return sendSuccess(await listPage(db, collection, paging, listQuery?.(paging.params) || {}, listFilter?.(paging.params) || (() => true)))
+  }
+  if (!id && method === 'POST') {
+    const body = pick(await readJson(request), FIELDS[collection])
+    if (typeof body.title !== 'string' || !body.title.trim()) throw invalid(`${label} title is required.`)
+    const now = new Date()
+    const doc = {
+      ...defaults, ...body,
+      id: randomUUID(), createdAt: now, updatedAt: now,
+      slug: await uniqueSlug(db, collection, body.slug || body.title)
+    }
+    return sendSuccess(await insertRow(db, collection, doc), 201)
+  }
+  if (id && method === 'PUT') {
+    const changes = pick(await readJson(request), FIELDS[collection])
+    const existing = await findById(db, collection, id)
+    if (!existing) throw notFound(label)
+    if (changes.slug !== undefined || changes.title !== undefined) {
+      changes.slug = await editedSlug(db, collection, existing, changes)
+    }
+    await updateRow(db, collection, id, { ...changes, updatedAt: new Date() }, label)
+    return sendSuccess({ ok: true })
+  }
+  if (id && method === 'DELETE') {
+    await deleteRow(db, collection, id, label)
+    return sendSuccess({ ok: true })
+  }
+  return null
+}
+
+// Hero slides and the Daily Atelier gallery: short lists in a hand-picked order.
+async function orderedRoute(request, db, method, id, { collection, label, defaults, required }) {
+  if (!id && method === 'GET') return sendSuccess(await listOrdered(db, collection))
+  if (!id && method === 'POST') {
+    const body = pick(await readJson(request), FIELDS[collection])
+    if (required.some((field) => !body[field])) throw invalid(`${label} needs: ${required.join(', ')}.`)
+    const now = new Date()
+    const doc = { ...defaults, ...body, image: await storeImage(body.image), id: randomUUID(), createdAt: now, updatedAt: now }
+    return sendSuccess(await insertRow(db, collection, doc), 201)
+  }
+  if (id && method === 'PUT') {
+    const changes = pick(await readJson(request), FIELDS[collection])
+    if (changes.image) changes.image = await storeImage(changes.image)
+    await updateRow(db, collection, id, { ...changes, updatedAt: new Date() }, label)
+    return sendSuccess({ ok: true })
+  }
+  if (id && method === 'DELETE') {
+    await deleteRow(db, collection, id, label)
+    return sendSuccess({ ok: true })
+  }
+  return null
+}
+
+async function inquiriesRoute(request, db, method, id) {
+  if (!id && method === 'GET') {
+    const paging = readPaging(request, 20)
+    const status = paging.params.get('status')
+    const q = paging.params.get('q')
+    const query = {}
+    if (status) query.status = status
+    if (q) query.$or = ['name', 'email', 'message'].map((field) => ({ [field]: contains(q) }))
+    return sendSuccess(await listPage(db, 'inquiries', paging, query, (i) =>
+      (!status || i.status === status)
+      && (!q || [i.name, i.email, i.message].some((v) => v?.toLowerCase().includes(q.toLowerCase())))))
+  }
+  if (id && method === 'PUT') {
+    const { status } = await readJson(request)
+    if (!INQUIRY_STATUSES.includes(status)) throw invalid('Invalid status tag.')
+    await updateRow(db, 'inquiries', id, { status }, 'Inquiry')
+    return sendSuccess({ ok: true })
+  }
+  if (id && method === 'DELETE') {
+    await deleteRow(db, 'inquiries', id, 'Inquiry')
+    return sendSuccess({ ok: true })
+  }
+  return null
+}
+
+async function usersRoute(request, db, method, id, caller) {
+  const checkPassword = (password) => {
+    if (typeof password !== 'string' || password.length < MIN_PASSWORD) {
+      throw invalid(`Password must be at least ${MIN_PASSWORD} characters long.`)
+    }
+  }
+
+  if (!id && method === 'GET') {
+    const admins = db ? await db.collection('admins').find({}).toArray() : readLocal('admins')
+    return sendSuccess(admins.map(({ passwordHash, ...admin }) => publicDoc(admin)))
+  }
+  if (!id && method === 'POST') {
+    const { email, password, role, name } = await readJson(request)
+    if (typeof email !== 'string' || typeof name !== 'string' || !email || !password || !role || !name) {
+      throw invalid('Email, password, role, and name are required.')
+    }
+    if (!EMAIL_PATTERN.test(email)) throw invalid('Invalid email format.')
+    checkPassword(password)
+    if (!ALL_ROLES.includes(role)) throw invalid('Invalid role selection.')
+
+    const address = email.trim().toLowerCase()
+    const exists = db
+      ? await db.collection('admins').findOne({ email: address })
+      : readLocal('admins').some((a) => a.email === address)
+    if (exists) throw new ApiError(409, 'CONFLICT', 'Admin user already exists.')
+
+    const doc = { id: randomUUID(), email: address, passwordHash: await bcrypt.hash(password, 10), role, name, createdAt: new Date() }
+    await insertRow(db, 'admins', doc)
+    const { passwordHash, ...rest } = doc
+    return sendSuccess(rest, 201)
+  }
+  if (id && method === 'PUT') {
+    const body = await readJson(request)
+    const changes = pick(body, ['name', 'role'])
+    if (changes.role !== undefined && !ALL_ROLES.includes(changes.role)) throw invalid('Invalid role selection.')
+    if (body.password) {
+      checkPassword(body.password)
+      changes.passwordHash = await bcrypt.hash(body.password, 10)
+    }
+    await updateRow(db, 'admins', id, changes, 'Admin user')
+    return sendSuccess({ ok: true })
+  }
+  if (id && method === 'DELETE') {
+    if (publicDoc(caller).id === id) throw new ApiError(400, 'BAD_REQUEST', 'You cannot delete your own admin account.')
+    await deleteRow(db, 'admins', id, 'Admin user')
+    return sendSuccess({ ok: true })
+  }
+  return null
+}
+
+async function adminRoute(request, db, method, [section, id]) {
+  const allow = (roles) => requireAdmin(request, db, roles)
+
+  switch (section) {
+    case 'dashboard': {
+      const admin = await allow(ALL_ROLES)
+      return id === 'stats' && method === 'GET' ? sendSuccess(await dashboardStats(db, admin)) : null
+    }
+    case 'upload':
+      await allow(CONTENT_ROLES)
+      return method === 'POST' ? uploadImage(request) : null
+    case 'products':
+      await allow(CONTENT_ROLES)
+      return sluggedRoute(request, db, method, id, {
+        collection: 'products',
+        label: 'Product',
+        defaults: { published: true, featured: false, displayOrder: 999, images: [] },
+        listQuery: (params) => ({
+          ...(params.get('category') ? { category: params.get('category') } : {}),
+          ...(params.get('q') ? { $or: [{ title: contains(params.get('q')) }, { description: contains(params.get('q')) }] } : {})
+        }),
+        listFilter: (params) => (p) => {
+          const q = params.get('q')?.toLowerCase()
+          return (!params.get('category') || p.category === params.get('category'))
+            && (!q || [p.title, p.description].some((v) => v?.toLowerCase().includes(q)))
+        }
+      })
+    case 'blogs':
+      await allow(CONTENT_ROLES)
+      return sluggedRoute(request, db, method, id, {
+        collection: 'blogs',
+        label: 'Blog',
+        defaults: { status: 'draft', excerpt: '', content: '', cover: '' }
+      })
+    case 'hero':
+      await allow(CONTENT_ROLES)
+      return orderedRoute(request, db, method, id, {
+        collection: 'heroSlides',
+        label: 'Hero slide',
+        defaults: { order: 999, active: true, ctaTarget: 'women' },
+        required: ['title', 'image']
+      })
+    case 'gallery':
+      await allow(CONTENT_ROLES)
+      return orderedRoute(request, db, method, id, {
+        collection: 'gallery',
+        label: 'Gallery item',
+        defaults: { order: 999, link: '', published: true, caption: '', alt: '' },
+        required: ['image']
+      })
+    case 'inquiries':
+      await allow(INQUIRY_ROLES)
+      return inquiriesRoute(request, db, method, id)
+    case 'users':
+      return usersRoute(request, db, method, id, await allow(['SUPER_ADMIN']))
+    case 'settings': {
+      await allow(['SUPER_ADMIN'])
+      if (method !== 'PUT') return null
+      const changes = pick(await readJson(request), FIELDS.settings)
+      if (Object.keys(changes).length === 0) throw invalid('Nothing to update.')
+      if (db) {
+        await db.collection('settings').updateOne({ id: 'main' }, { $set: changes }, { upsert: true })
+      } else {
+        const others = readLocal('settings').filter((s) => s.id !== 'main')
+        const current = readLocal('settings').find((s) => s.id === 'main')
+        writeLocal('settings', [...others, { ...current, id: 'main', ...changes }])
+      }
+      return sendSuccess({ ok: true })
+    }
+    default:
+      return null
+  }
+}
+
+/* ------------------------------ Entry point ------------------------------ */
+
+const SHOWN_ON_SITE = ['products', 'blogs', 'hero', 'gallery', 'settings']
+
+async function respond(request, segments) {
   const method = request.method
 
-  let db = null
+  let db
   try {
-    db = await connectToMongo()
-    if (db) await seedProducts(db)
+    db = await getDb()
+    if (!db && process.env.NODE_ENV === 'production') throw new Error('MONGO_URL is not set.')
   } catch (err) {
-    console.warn('MongoDB connection failed, falling back to local JSON data:', err.message)
-    db = null
+    console.error('Database unavailable:', err.message)
+    return sendError('DATABASE_UNAVAILABLE', 'The service is temporarily unavailable. Please try again in a moment.', 503)
   }
 
   try {
-    // Health Check
-    if ((route === '/' || route === '/root') && method === 'GET') {
-      return sendSuccess({ status: 'live', dbConnected: !!db })
+    if (segments.length === 0 || segments[0] === 'root') return sendSuccess({ status: 'live', dbConnected: !!db })
+
+    const isAdmin = segments[0] === 'admin'
+    const response = isAdmin
+      ? await adminRoute(request, db, method, segments.slice(1))
+      : await publicRoute(request, db, method, segments)
+    if (!response) return sendError('NOT_FOUND', 'Route not found.', 404)
+
+    if (isAdmin && method !== 'GET' && response.ok && SHOWN_ON_SITE.includes(segments[1])) {
+      revalidatePath('/', 'layout') // show the change on the public pages now
     }
-
-    // AUTH LOGIN
-    if (route === '/auth/login' && method === 'POST') {
-      const { email, password } = await request.json()
-      if (!email || !password) return sendError('VALIDATION_ERROR', 'Email and password are required.')
-
-      let admin = null
-      if (db) {
-        admin = await db.collection('admins').findOne({ email: email.toLowerCase() })
-      } else {
-        const localAdmins = readBackupData('admins')
-        admin = localAdmins.find(a => a.email === email.toLowerCase())
-      }
-
-      // Default super admin fallback if admin not found in DB or backup JSON
-      if (!admin) {
-        if (email.toLowerCase() === 'admin@wardrobetalks.com') {
-          admin = {
-            id: 'default-super-admin-id',
-            email: 'admin@wardrobetalks.com',
-            passwordHash: bcrypt.hashSync('wardrobe@2025', 10),
-            role: 'SUPER_ADMIN',
-            name: 'Super Admin',
-            createdAt: new Date()
-          }
-          if (db) {
-            try { await db.collection('admins').insertOne(admin) } catch (e) {}
-          }
-        }
-      }
-
-      if (!admin || !bcrypt.compareSync(password, admin.passwordHash)) {
-        return sendError('UNAUTHORIZED', 'Invalid email or password.', 401)
-      }
-
-      const token = jwt.sign({ id: admin.id, email: admin.email, role: admin.role }, AUTH_SECRET, { expiresIn: '7d' })
-      const response = NextResponse.json({
-        success: true,
-        data: { token, role: admin.role, name: admin.name }
-      })
-      response.cookies.set('wt_session', token, {
-        httpOnly: true,
-        secure: true,
-        sameSite: 'lax',
-        maxAge: 60 * 60 * 24 * 7, // 7 days
-        path: '/'
-      })
-      return handleCORS(response)
-    }
-
-    // PUBLIC: GET SETTINGS
-    if (route === '/settings' && method === 'GET') {
-      let s = null
-      if (db) {
-        s = await db.collection('settings').findOne({ id: 'main' })
-      } else {
-        const localSettings = readBackupData('settings')
-        s = localSettings.find(item => item.id === 'main')
-      }
-      if (!s) return sendSuccess({})
-      const { _id, ...rest } = s
-      return sendSuccess(rest)
-    }
-
-    // PUBLIC: GET PRODUCTS (Edge Cached)
-    if (route === '/products' && method === 'GET') {
-      const url = new URL(request.url)
-      const category = url.searchParams.get('category')
-      const subcategory = url.searchParams.get('subcategory')
-      const featured = url.searchParams.get('featured')
-      const page = parseInt(url.searchParams.get('page') || '1', 10)
-      const limit = parseInt(url.searchParams.get('limit') || '40', 10)
-      const skip = (page - 1) * limit
-
-      let items = []
-      let total = 0
-
-      if (db) {
-        const query = { published: { $ne: false } }
-        if (category) query.category = category
-        if (subcategory) query.subcategory = subcategory
-        if (featured === 'true') query.featured = true
-
-        total = await db.collection('products').countDocuments(query)
-        items = await db.collection('products').find(query).sort({ createdAt: -1 }).skip(skip).limit(limit).toArray()
-      } else {
-        const localData = readBackupData('products')
-        const filtered = localData.filter(p => {
-          if (p.published === false) return false
-          if (category && p.category !== category) return false
-          if (subcategory && p.subcategory !== subcategory) return false
-          if (featured === 'true' && !p.featured) return false
-          return true
-        })
-        total = filtered.length
-        items = filtered.slice(skip, skip + limit)
-      }
-
-      return sendSuccess({
-        items: items.map(({ _id, ...r }) => r),
-        total,
-        page,
-        limit,
-        pages: Math.ceil(total / limit)
-      })
-    }
-
-    // PUBLIC: GET PRODUCT DETAIL BY ID/SLUG
-    if (route.startsWith('/products/') && method === 'GET') {
-      const idOrSlug = route.split('/')[2]
-      let product = null
-      let related = []
-
-      if (db) {
-        product = await db.collection('products').findOne({ $or: [{ id: idOrSlug }, { slug: idOrSlug }] })
-        if (product) {
-          related = await db.collection('products')
-            .find({ subcategory: product.subcategory, id: { $ne: product.id }, published: { $ne: false } })
-            .limit(4).toArray()
-        }
-      } else {
-        const localData = readBackupData('products')
-        product = localData.find(p => p.id === idOrSlug || p.slug === idOrSlug)
-        if (product) {
-          related = localData.filter(p => p.subcategory === product.subcategory && p.id !== product.id && p.published !== false).slice(0, 4)
-        }
-      }
-
-      if (!product) return sendError('NOT_FOUND', 'Product not found.', 404)
-      const { _id, ...rest } = product
-      return sendSuccess({ ...rest, related: related.map(({ _id, ...r }) => r) })
-    }
-
-    // PUBLIC: GET HERO SLIDES (Edge Cached)
-    if (route === '/hero' && method === 'GET') {
-      let items = []
-      if (db) {
-        items = await db.collection('heroSlides').find({ active: { $ne: false } }).sort({ order: 1, createdAt: 1 }).toArray()
-      } else {
-        items = readBackupData('heroSlides').filter(h => h.active !== false).sort((a, b) => (a.order || 0) - (b.order || 0))
-      }
-      return sendSuccess(items.map(({ _id, ...r }) => r), 200, 120)
-    }
-
-    // PUBLIC: GET GALLERY
-    if (route === '/gallery' && method === 'GET') {
-      let items = []
-      if (db) {
-        items = await db.collection('gallery').find({ published: { $ne: false } }).sort({ order: 1, createdAt: 1 }).toArray()
-      } else {
-        items = readBackupData('gallery').filter(g => g.published !== false).sort((a, b) => (a.order || 0) - (b.order || 0))
-      }
-      return sendSuccess(items.map(({ _id, ...r }) => r))
-    }
-
-    // PUBLIC: GET BLOGS
-    if (route === '/blogs' && method === 'GET') {
-      const url = new URL(request.url)
-      const page = parseInt(url.searchParams.get('page') || '1', 10)
-      const limit = parseInt(url.searchParams.get('limit') || '12', 10)
-      const skip = (page - 1) * limit
-
-      let items = []
-      let total = 0
-
-      if (db) {
-        const query = { status: 'published' }
-        total = await db.collection('blogs').countDocuments(query)
-        items = await db.collection('blogs').find(query).sort({ createdAt: -1 }).skip(skip).limit(limit).toArray()
-      } else {
-        const localData = readBackupData('blogs').filter(b => b.status === 'published')
-        total = localData.length
-        items = localData.slice(skip, skip + limit)
-      }
-
-      return sendSuccess({
-        items: items.map(({ _id, ...r }) => r),
-        total,
-        page,
-        limit,
-        pages: Math.ceil(total / limit)
-      })
-    }
-
-    // PUBLIC: GET BLOG DETAIL BY ID/SLUG
-    if (route.startsWith('/blogs/') && method === 'GET') {
-      const idOrSlug = route.split('/')[2]
-      let blog = null
-
-      if (db) {
-        blog = await db.collection('blogs').findOne({ $or: [{ id: idOrSlug }, { slug: idOrSlug }] })
-      } else {
-        const localData = readBackupData('blogs')
-        blog = localData.find(b => b.id === idOrSlug || b.slug === idOrSlug)
-      }
-
-      if (!blog) return sendError('NOT_FOUND', 'Blog not found.', 404)
-      const { _id, ...rest } = blog
-      return sendSuccess(rest)
-    }
-
-    // PUBLIC: POST INQUIRY
-    if (route === '/inquiries' && method === 'POST') {
-      const body = await request.json()
-      if (!body.name || !body.email || !body.message) {
-        return sendError('VALIDATION_ERROR', 'Missing required fields: name, email, and message.')
-      }
-
-      const doc = {
-        id: uuidv4(),
-        name: body.name,
-        email: body.email,
-        phone: body.phone || '',
-        message: body.message,
-        productId: body.productId || '',
-        productTitle: body.productTitle || '',
-        status: 'NEW',
-        createdAt: new Date()
-      }
-
-      if (db) {
-        await db.collection('inquiries').insertOne(doc)
-      } else {
-        const localData = readBackupData('inquiries')
-        localData.push(doc)
-        writeBackupData('inquiries', localData)
-      }
-
-      // Send email forwarding in background
-      sendInquiryEmail(doc)
-
-      return sendSuccess(doc, 201)
-    }
-
-    // ==========================================
-    // SECURE ADMIN ENDPOINTS (Require Authorization)
-    // ==========================================
-
-    // ADMIN: GET STATS
-    if (route === '/admin/dashboard/stats' && method === 'GET') {
-      verifyAdmin(request, ['SUPER_ADMIN', 'CONTENT_MANAGER', 'INQUIRY_MANAGER'])
-
-      let stats = {}
-      if (db) {
-        const [totalProducts, totalCollections, featuredProducts, totalInquiries, newInquiries, publishedBlogs, galleryImages] = await Promise.all([
-          db.collection('products').countDocuments(),
-          db.collection('products').distinct('category').then(cats => cats.length),
-          db.collection('products').countDocuments({ featured: true }),
-          db.collection('inquiries').countDocuments(),
-          db.collection('inquiries').countDocuments({ status: 'NEW' }),
-          db.collection('blogs').countDocuments({ status: 'published' }),
-          db.collection('gallery').countDocuments()
-        ])
-
-        const recentInquiries = await db.collection('inquiries').find({}).sort({ createdAt: -1 }).limit(5).toArray()
-        const recentProducts = await db.collection('products').find({}).sort({ createdAt: -1 }).limit(5).toArray()
-
-        stats = {
-          totalProducts,
-          totalCollections,
-          featuredProducts,
-          totalInquiries,
-          newInquiries,
-          publishedBlogs,
-          galleryImages,
-          recentInquiries: recentInquiries.map(({ _id, ...r }) => r),
-          recentProducts: recentProducts.map(({ _id, ...r }) => r),
-          systemStatus: {
-            database: 'CONNECTED',
-            cloudinary: process.env.CLOUDINARY_API_KEY ? 'CONFIGURED' : 'NOT_CONFIGURED',
-            smtp: process.env.SMTP_HOST ? 'CONFIGURED' : 'NOT_CONFIGURED'
-          }
-        }
-      } else {
-        const products = readBackupData('products')
-        const inquiries = readBackupData('inquiries')
-        const blogs = readBackupData('blogs')
-        const gallery = readBackupData('gallery')
-
-        stats = {
-          totalProducts: products.length,
-          totalCollections: [...new Set(products.map(p => p.category))].length,
-          featuredProducts: products.filter(p => p.featured).length,
-          totalInquiries: inquiries.length,
-          newInquiries: inquiries.filter(i => i.status === 'NEW').length,
-          publishedBlogs: blogs.filter(b => b.status === 'published').length,
-          galleryImages: gallery.length,
-          recentInquiries: inquiries.sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt)).slice(0, 5),
-          recentProducts: products.sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt)).slice(0, 5),
-          systemStatus: {
-            database: 'FALLBACK_LOCAL_JSON',
-            cloudinary: process.env.CLOUDINARY_API_KEY ? 'CONFIGURED' : 'NOT_CONFIGURED',
-            smtp: process.env.SMTP_HOST ? 'CONFIGURED' : 'NOT_CONFIGURED'
-          }
-        }
-      }
-      return sendSuccess(stats)
-    }
-
-    // ADMIN: IMAGE FILE UPLOAD TO CLOUDINARY
-    if (route === '/admin/upload' && method === 'POST') {
-      verifyAdmin(request, ['SUPER_ADMIN', 'CONTENT_MANAGER'])
-
-      const formData = await request.formData()
-      const file = formData.get('file')
-      if (!file) return sendError('VALIDATION_ERROR', 'No file was provided.')
-
-      // Validate size limit (max 10MB)
-      if (file.size > 10 * 1024 * 1024) {
-        return sendError('VALIDATION_ERROR', 'File size exceeds limit of 10MB.')
-      }
-
-      // Validate MIME type
-      const allowedTypes = ['image/jpeg', 'image/png', 'image/gif', 'image/webp', 'image/heic', 'image/heif', 'image/avif']
-      if (!allowedTypes.includes(file.type)) {
-        return sendError('VALIDATION_ERROR', 'Invalid file type. Only JPEG, PNG, GIF, WEBP, HEIC, and AVIF images are allowed.')
-      }
-
-      try {
-        const arrayBuffer = await file.arrayBuffer()
-        const buffer = Buffer.from(arrayBuffer)
-        const uploadResult = await uploadToCloudinary(buffer, file.type)
-        return sendSuccess({
-          url: uploadResult.secure_url,
-          publicId: uploadResult.public_id,
-          format: uploadResult.format,
-          width: uploadResult.width,
-          height: uploadResult.height
-        })
-      } catch (err) {
-        console.error('Cloudinary upload failure:', err.message)
-        return sendError('IMAGE_UPLOAD_FAILED', `Failed to upload image: ${err.message}`, 500)
-      }
-    }
-
-    // ADMIN: PRODUCTS CRUD
-    if (route === '/admin/products' && method === 'GET') {
-      verifyAdmin(request, ['SUPER_ADMIN', 'CONTENT_MANAGER'])
-      const url = new URL(request.url)
-      const page = parseInt(url.searchParams.get('page') || '1', 10)
-      const limit = parseInt(url.searchParams.get('limit') || '20', 10)
-      const q = url.searchParams.get('q')
-      const category = url.searchParams.get('category')
-      const skip = (page - 1) * limit
-
-      let items = []
-      let total = 0
-
-      if (db) {
-        const query = {}
-        if (category) query.category = category
-        if (q) {
-          const safeQ = escapeRegex(q)
-          query.$or = [
-            { title: { $regex: safeQ, $options: 'i' } },
-            { description: { $regex: safeQ, $options: 'i' } }
-          ]
-        }
-        total = await db.collection('products').countDocuments(query)
-        items = await db.collection('products').find(query).sort({ createdAt: -1 }).skip(skip).limit(limit).toArray()
-      } else {
-        const localData = readBackupData('products')
-        const filtered = localData.filter(p => {
-          if (category && p.category !== category) return false
-          if (q && !(p.title?.toLowerCase().includes(q.toLowerCase()) || p.description?.toLowerCase().includes(q.toLowerCase()))) return false
-          return true
-        })
-        total = filtered.length
-        items = filtered.sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt)).slice(skip, skip + limit)
-      }
-
-      return sendSuccess({
-        items: items.map(({ _id, ...r }) => r),
-        total,
-        page,
-        limit,
-        pages: Math.ceil(total / limit)
-      })
-    }
-
-    if (route === '/admin/products' && method === 'POST') {
-      console.log('🛠️ Admin product creation called')
-      // Token verification performed by verifyAdmin()
-      verifyAdmin(request, ['SUPER_ADMIN', 'CONTENT_MANAGER'])
-      const body = await request.json()
-      console.log('Request body:', JSON.stringify(body, null, 2))
-      if (!body.title) {
-        console.error('Validation error: missing title')
-        return sendError('VALIDATION_ERROR', 'Product title is required.')
-      }
-
-      const slug = await generateUniqueSlug(db, 'products', body.title, body.slug)
-      console.log('Generated slug:', slug)
-
-      const doc = {
-        id: uuidv4(),
-        createdAt: new Date(),
-        updatedAt: new Date(),
-        published: true,
-        featured: false,
-        displayOrder: 999,
-        images: [],
-        ...body,
-        slug
-      }
-      console.log('Prepared product document:', JSON.stringify(doc, null, 2))
-
-      if (db) {
-        console.log('Inserting product into MongoDB')
-        await db.collection('products').insertOne(doc)
-      } else {
-        console.log('Using fallback local store')
-        const localData = readBackupData('products')
-        localData.push(doc)
-        writeBackupData('products', localData)
-        console.log('Product written to fallback backup')
-      }
-      console.log('Product creation successful, returning response')
-      return sendSuccess(doc, 201)
-    }
-
-    if (route.startsWith('/admin/products/') && method === 'PUT') {
-      verifyAdmin(request, ['SUPER_ADMIN', 'CONTENT_MANAGER'])
-      const id = route.split('/')[3]
-      const body = await request.json()
-      delete body._id; delete body.id
-      body.updatedAt = new Date()
-
-      if (db) {
-        const existing = await db.collection('products').findOne({ id })
-        if (!existing) return sendError('NOT_FOUND', 'Product not found.', 404)
-        if (body.title && body.title !== existing.title && !body.slug) {
-          body.slug = await generateUniqueSlug(db, 'products', body.title)
-        }
-        await db.collection('products').updateOne({ id }, { $set: body })
-      } else {
-        const localData = readBackupData('products')
-        const idx = localData.findIndex(p => p.id === id)
-        if (idx === -1) return sendError('NOT_FOUND', 'Product not found.', 404)
-        localData[idx] = { ...localData[idx], ...body }
-        writeBackupData('products', localData)
-      }
-      return sendSuccess({ ok: true })
-    }
-
-    if (route.startsWith('/admin/products/') && method === 'DELETE') {
-      verifyAdmin(request, ['SUPER_ADMIN', 'CONTENT_MANAGER'])
-      const id = route.split('/')[3]
-
-      if (db) {
-        const result = await db.collection('products').deleteOne({ id })
-        if (result.deletedCount === 0) return sendError('NOT_FOUND', 'Product not found.', 404)
-      } else {
-        const localData = readBackupData('products')
-        const filtered = localData.filter(p => p.id !== id)
-        if (filtered.length === localData.length) return sendError('NOT_FOUND', 'Product not found.', 404)
-        writeBackupData('products', filtered)
-      }
-      return sendSuccess({ ok: true })
-    }
-
-    // ADMIN: INQUIRIES CRUD
-    if (route === '/admin/inquiries' && method === 'GET') {
-      verifyAdmin(request, ['SUPER_ADMIN', 'INQUIRY_MANAGER'])
-      const url = new URL(request.url)
-      const page = parseInt(url.searchParams.get('page') || '1', 10)
-      const limit = parseInt(url.searchParams.get('limit') || '20', 10)
-      const status = url.searchParams.get('status')
-      const q = url.searchParams.get('q')
-      const skip = (page - 1) * limit
-
-      let items = []
-      let total = 0
-
-      if (db) {
-        const query = {}
-        if (status) query.status = status
-        if (q) {
-          query.$or = [
-            { name: { $regex: q, $options: 'i' } },
-            { email: { $regex: q, $options: 'i' } },
-            { message: { $regex: q, $options: 'i' } }
-          ]
-        }
-        total = await db.collection('inquiries').countDocuments(query)
-        items = await db.collection('inquiries').find(query).sort({ createdAt: -1 }).skip(skip).limit(limit).toArray()
-      } else {
-        const localData = readBackupData('inquiries')
-        const filtered = localData.filter(i => {
-          if (status && i.status !== status) return false
-          if (q && !(i.name?.toLowerCase().includes(q.toLowerCase()) || i.email?.toLowerCase().includes(q.toLowerCase()) || i.message?.toLowerCase().includes(q.toLowerCase()))) return false
-          return true
-        })
-        total = filtered.length
-        items = filtered.sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt)).slice(skip, skip + limit)
-      }
-
-      return sendSuccess({
-        items: items.map(({ _id, ...r }) => r),
-        total,
-        page,
-        limit,
-        pages: Math.ceil(total / limit)
-      })
-    }
-
-    if (route.startsWith('/admin/inquiries/') && method === 'PUT') {
-      verifyAdmin(request, ['SUPER_ADMIN', 'INQUIRY_MANAGER'])
-      const id = route.split('/')[3]
-      const { status } = await request.json()
-      if (!['NEW', 'CONTACTED', 'IN_PROGRESS', 'CLOSED'].includes(status)) {
-        return sendError('VALIDATION_ERROR', 'Invalid status tag.')
-      }
-
-      if (db) {
-        await db.collection('inquiries').updateOne({ id }, { $set: { status } })
-      } else {
-        const localData = readBackupData('inquiries')
-        const idx = localData.findIndex(i => i.id === id)
-        if (idx !== -1) {
-          localData[idx].status = status
-          writeBackupData('inquiries', localData)
-        }
-      }
-      return sendSuccess({ ok: true })
-    }
-
-    if (route.startsWith('/admin/inquiries/') && method === 'DELETE') {
-      verifyAdmin(request, ['SUPER_ADMIN', 'INQUIRY_MANAGER'])
-      const id = route.split('/')[3]
-
-      if (db) {
-        await db.collection('inquiries').deleteOne({ id })
-      } else {
-        const localData = readBackupData('inquiries')
-        const filtered = localData.filter(i => i.id !== id)
-        writeBackupData('inquiries', filtered)
-      }
-      return sendSuccess({ ok: true })
-    }
-
-    // ADMIN: HERO SLIDES CRUD
-    if (route === '/admin/hero' && method === 'GET') {
-      verifyAdmin(request, ['SUPER_ADMIN', 'CONTENT_MANAGER'])
-      let items = []
-      if (db) {
-        items = await db.collection('heroSlides').find({}).sort({ order: 1, createdAt: 1 }).toArray()
-      } else {
-        items = readBackupData('heroSlides').sort((a, b) => (a.order || 0) - (b.order || 0))
-      }
-      return sendSuccess(items.map(({ _id, ...r }) => r))
-    }
-
-    if (route === '/admin/hero' && method === 'POST') {
-      verifyAdmin(request, ['SUPER_ADMIN', 'CONTENT_MANAGER'])
-      const body = await request.json()
-      if (!body.title || !body.image) return sendError('VALIDATION_ERROR', 'Title and Image fields are required.')
-
-      const doc = {
-        id: uuidv4(),
-        createdAt: new Date(),
-        order: 999,
-        active: true,
-        ctaTarget: 'women',
-        ...body
-      }
-
-      if (db) {
-        await db.collection('heroSlides').insertOne(doc)
-      } else {
-        const localData = readBackupData('heroSlides')
-        localData.push(doc)
-        writeBackupData('heroSlides', localData)
-      }
-      return sendSuccess(doc, 201)
-    }
-
-    if (route.startsWith('/admin/hero/') && method === 'PUT') {
-      verifyAdmin(request, ['SUPER_ADMIN', 'CONTENT_MANAGER'])
-      const id = route.split('/')[3]
-      const body = await request.json()
-      delete body._id; delete body.id
-
-      if (db) {
-        await db.collection('heroSlides').updateOne({ id }, { $set: body })
-      } else {
-        const localData = readBackupData('heroSlides')
-        const idx = localData.findIndex(h => h.id === id)
-        if (idx !== -1) {
-          localData[idx] = { ...localData[idx], ...body }
-          writeBackupData('heroSlides', localData)
-        }
-      }
-      return sendSuccess({ ok: true })
-    }
-
-    if (route.startsWith('/admin/hero/') && method === 'DELETE') {
-      verifyAdmin(request, ['SUPER_ADMIN', 'CONTENT_MANAGER'])
-      const id = route.split('/')[3]
-
-      if (db) {
-        await db.collection('heroSlides').deleteOne({ id })
-      } else {
-        const localData = readBackupData('heroSlides')
-        const filtered = localData.filter(h => h.id !== id)
-        writeBackupData('heroSlides', filtered)
-      }
-      return sendSuccess({ ok: true })
-    }
-
-    // ADMIN: DAILY ATELIER CRUD
-    if (route === '/admin/gallery' && method === 'GET') {
-      verifyAdmin(request, ['SUPER_ADMIN', 'CONTENT_MANAGER'])
-      let items = []
-      if (db) {
-        items = await db.collection('gallery').find({}).sort({ order: 1, createdAt: 1 }).toArray()
-      } else {
-        items = readBackupData('gallery').sort((a, b) => (a.order || 0) - (b.order || 0))
-      }
-      return sendSuccess(items.map(({ _id, ...r }) => r))
-    }
-
-    if (route === '/admin/gallery' && method === 'POST') {
-      verifyAdmin(request, ['SUPER_ADMIN', 'CONTENT_MANAGER'])
-      const body = await request.json()
-      if (!body.image) return sendError('VALIDATION_ERROR', 'Image string is required.')
-
-      const doc = {
-        id: uuidv4(),
-        createdAt: new Date(),
-        order: 999,
-        link: '',
-        published: true,
-        caption: '',
-        alt: '',
-        ...body
-      }
-
-      if (db) {
-        await db.collection('gallery').insertOne(doc)
-      } else {
-        const localData = readBackupData('gallery')
-        localData.push(doc)
-        writeBackupData('gallery', localData)
-      }
-      return sendSuccess(doc, 201)
-    }
-
-    if (route.startsWith('/admin/gallery/') && method === 'PUT') {
-      verifyAdmin(request, ['SUPER_ADMIN', 'CONTENT_MANAGER'])
-      const id = route.split('/')[3]
-      const body = await request.json()
-      delete body._id; delete body.id
-
-      if (db) {
-        await db.collection('gallery').updateOne({ id }, { $set: body })
-      } else {
-        const localData = readBackupData('gallery')
-        const idx = localData.findIndex(g => g.id === id)
-        if (idx !== -1) {
-          localData[idx] = { ...localData[idx], ...body }
-          writeBackupData('gallery', localData)
-        }
-      }
-      return sendSuccess({ ok: true })
-    }
-
-    if (route.startsWith('/admin/gallery/') && method === 'DELETE') {
-      verifyAdmin(request, ['SUPER_ADMIN', 'CONTENT_MANAGER'])
-      const id = route.split('/')[3]
-
-      if (db) {
-        await db.collection('gallery').deleteOne({ id })
-      } else {
-        const localData = readBackupData('gallery')
-        const filtered = localData.filter(g => g.id !== id)
-        writeBackupData('gallery', filtered)
-      }
-      return sendSuccess({ ok: true })
-    }
-
-    // ADMIN: BLOGS CRUD
-    if (route === '/admin/blogs' && method === 'GET') {
-      verifyAdmin(request, ['SUPER_ADMIN', 'CONTENT_MANAGER'])
-      const url = new URL(request.url)
-      const page = parseInt(url.searchParams.get('page') || '1', 10)
-      const limit = parseInt(url.searchParams.get('limit') || '20', 10)
-      const skip = (page - 1) * limit
-
-      let items = []
-      let total = 0
-
-      if (db) {
-        total = await db.collection('blogs').countDocuments()
-        items = await db.collection('blogs').find({}).sort({ createdAt: -1 }).skip(skip).limit(limit).toArray()
-      } else {
-        const localData = readBackupData('blogs')
-        total = localData.length
-        items = localData.sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt)).slice(skip, skip + limit)
-      }
-
-      return sendSuccess({
-        items: items.map(({ _id, ...r }) => r),
-        total,
-        page,
-        limit,
-        pages: Math.ceil(total / limit)
-      })
-    }
-
-    if (route === '/admin/blogs' && method === 'POST') {
-      verifyAdmin(request, ['SUPER_ADMIN', 'CONTENT_MANAGER'])
-      const body = await request.json()
-      if (!body.title) return sendError('VALIDATION_ERROR', 'Blog title is required.')
-
-      const slug = await generateUniqueSlug(db, 'blogs', body.title, body.slug)
-      const doc = {
-        id: uuidv4(),
-        createdAt: new Date(),
-        updatedAt: new Date(),
-        status: 'draft',
-        excerpt: '',
-        content: '',
-        cover: '',
-        ...body,
-        slug
-      }
-
-      if (db) {
-        await db.collection('blogs').insertOne(doc)
-      } else {
-        const localData = readBackupData('blogs')
-        localData.push(doc)
-        writeBackupData('blogs', localData)
-      }
-      return sendSuccess(doc, 201)
-    }
-
-    if (route.startsWith('/admin/blogs/') && method === 'PUT') {
-      verifyAdmin(request, ['SUPER_ADMIN', 'CONTENT_MANAGER'])
-      const id = route.split('/')[3]
-      const body = await request.json()
-      delete body._id; delete body.id
-      body.updatedAt = new Date()
-
-      if (db) {
-        const existing = await db.collection('blogs').findOne({ id })
-        if (!existing) return sendError('NOT_FOUND', 'Blog not found.', 404)
-        if (body.title && body.title !== existing.title && !body.slug) {
-          body.slug = await generateUniqueSlug(db, 'blogs', body.title)
-        }
-        await db.collection('blogs').updateOne({ id }, { $set: body })
-      } else {
-        const localData = readBackupData('blogs')
-        const idx = localData.findIndex(b => b.id === id)
-        if (idx === -1) return sendError('NOT_FOUND', 'Blog not found.', 404)
-        localData[idx] = { ...localData[idx], ...body }
-        writeBackupData('blogs', localData)
-      }
-      return sendSuccess({ ok: true })
-    }
-
-    if (route.startsWith('/admin/blogs/') && method === 'DELETE') {
-      verifyAdmin(request, ['SUPER_ADMIN', 'CONTENT_MANAGER'])
-      const id = route.split('/')[3]
-
-      if (db) {
-        await db.collection('blogs').deleteOne({ id })
-      } else {
-        const localData = readBackupData('blogs')
-        const filtered = localData.filter(b => b.id !== id)
-        writeBackupData('blogs', filtered)
-      }
-      return sendSuccess({ ok: true })
-    }
-
-    // ADMIN: WEBSITE SETTINGS PUT
-    if (route === '/admin/settings' && method === 'PUT') {
-      verifyAdmin(request, ['SUPER_ADMIN'])
-      const body = await request.json()
-      delete body._id; delete body.id
-
-      if (db) {
-        await db.collection('settings').updateOne({ id: 'main' }, { $set: body }, { upsert: true })
-      } else {
-        const localSettings = readBackupData('settings')
-        const idx = localSettings.findIndex(item => item.id === 'main')
-        if (idx !== -1) {
-          localSettings[idx] = { ...localSettings[idx], ...body }
-        } else {
-          localSettings.push({ id: 'main', ...body })
-        }
-        writeBackupData('settings', localSettings)
-      }
-      return sendSuccess({ ok: true })
-    }
-
-    // ADMIN: MANAGE ADMIN USERS CRUD
-    if (route === '/admin/users' && method === 'GET') {
-      verifyAdmin(request, ['SUPER_ADMIN'])
-      let admins = []
-      if (db) {
-        admins = await db.collection('admins').find({}).toArray()
-      } else {
-        admins = readBackupData('admins')
-      }
-      return sendSuccess(admins.map(({ _id, passwordHash, ...r }) => r))
-    }
-
-    if (route === '/admin/users' && method === 'POST') {
-      verifyAdmin(request, ['SUPER_ADMIN'])
-      const { email, password, role, name } = await request.json()
-      if (!email || !password || !role || !name) {
-        return sendError('VALIDATION_ERROR', 'Email, password, role, and name are required.')
-      }
-
-      const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
-      if (!emailRegex.test(email)) return sendError('VALIDATION_ERROR', 'Invalid email format.')
-
-      if (password.length < 6) return sendError('VALIDATION_ERROR', 'Password must be at least 6 characters long.')
-
-      if (!['SUPER_ADMIN', 'CONTENT_MANAGER', 'INQUIRY_MANAGER'].includes(role)) {
-        return sendError('VALIDATION_ERROR', 'Invalid role selection.')
-      }
-
-      const doc = {
-        id: uuidv4(),
-        email: email.toLowerCase(),
-        passwordHash: bcrypt.hashSync(password, 10),
-        role,
-        name,
-        createdAt: new Date()
-      }
-
-      if (db) {
-        const exists = await db.collection('admins').findOne({ email: email.toLowerCase() })
-        if (exists) return sendError('CONFLICT', 'Admin user already exists.', 409)
-        await db.collection('admins').insertOne(doc)
-      } else {
-        const localData = readBackupData('admins')
-        const exists = localData.some(a => a.email === email.toLowerCase())
-        if (exists) return sendError('CONFLICT', 'Admin user already exists.', 409)
-        localData.push(doc)
-        writeBackupData('admins', localData)
-      }
-
-      const { passwordHash, ...rest } = doc
-      return sendSuccess(rest, 201)
-    }
-
-    if (route.startsWith('/admin/users/') && method === 'PUT') {
-      verifyAdmin(request, ['SUPER_ADMIN'])
-      const id = route.split('/')[3]
-      const body = await request.json()
-      delete body._id; delete body.id; delete body.email
-
-      if (body.password) {
-        body.passwordHash = bcrypt.hashSync(body.password, 10)
-        delete body.password
-      }
-
-      if (db) {
-        await db.collection('admins').updateOne({ id }, { $set: body })
-      } else {
-        const localData = readBackupData('admins')
-        const idx = localData.findIndex(a => a.id === id)
-        if (idx !== -1) {
-          localData[idx] = { ...localData[idx], ...body }
-          writeBackupData('admins', localData)
-        }
-      }
-      return sendSuccess({ ok: true })
-    }
-
-    if (route.startsWith('/admin/users/') && method === 'DELETE') {
-      verifyAdmin(request, ['SUPER_ADMIN'])
-      const id = route.split('/')[3]
-
-      // Prevent self-deletion
-      const caller = verifyAdmin(request)
-      if (caller.id === id) return sendError('BAD_REQUEST', 'You cannot delete your own admin account.')
-
-      if (db) {
-        await db.collection('admins').deleteOne({ id })
-      } else {
-        const localData = readBackupData('admins')
-        const filtered = localData.filter(a => a.id !== id)
-        writeBackupData('admins', filtered)
-      }
-      return sendSuccess({ ok: true })
-    }
-
-    return sendError('NOT_FOUND', `Route ${route} not found`, 404)
-  } catch (error) {
-    if (error.message === 'UNAUTHORIZED') return sendError('UNAUTHORIZED', 'Missing or invalid token.', 401)
-    if (error.message === 'FORBIDDEN') return sendError('FORBIDDEN', 'Access denied for this role.', 403)
-    console.error('API Error handler:', error)
+    return response
+  } catch (err) {
+    if (err instanceof ApiError) return sendError(err.code, err.message, err.status)
+    console.error('API error:', err)
     return sendError('INTERNAL_SERVER_ERROR', 'An internal server error occurred.', 500)
   }
 }
 
-export const GET = handleRoute
-export const POST = handleRoute
-export const PUT = handleRoute
-export const DELETE = handleRoute
-export const PATCH = handleRoute
+async function handle(request, { params }) {
+  const { path = [] } = await params
+  const isPublicRead = request.method === 'GET' && path[0] !== 'admin'
+  return applyCors(request, await respond(request, path), isPublicRead)
+}
+
+export async function OPTIONS(request) {
+  return applyCors(request, new NextResponse(null, { status: 204 }), false)
+}
+
+export { handle as GET, handle as POST, handle as PUT, handle as DELETE }

@@ -7,11 +7,10 @@ Welcome to your Wardrobe Talks administrative dashboard! This guide is written i
 ## 🔐 1. Logging In
 
 1. Open your browser and go to your admin URL:
-   `https://admin.thewardrobetalks.com` (locally: `http://localhost:3001`).
+   `https://admin.wardrobetalks.in` (locally: `http://localhost:3001`).
 2. If you are not logged in, you will be redirected to the **Sign In** screen.
-3. Enter your email and password:
-   - **Default Credentials**: `admin@wardrobetalks.com` / `wardrobe@2025`
-   - *Note: For security, immediately create a new account in the **Admin Users** tab and disable the default login.*
+3. Enter your email and password. There is no default login: a Super Admin creates accounts in the **Admin Users** tab, and `scripts/seed-admin.js` creates the first one.
+   - After 10 failed attempts, sign-in is blocked for up to 15 minutes.
 4. Click **Sign In**.
 
 ---
@@ -31,13 +30,14 @@ The **Products & Collections** section is where you manage your lookbook designs
 3. **Upload Photos**:
    - Scroll down to the image upload section.
    - Click **Choose Local File** and select an image from your computer or phone.
-   - The file will automatically upload to Cloudinary and appear in the list.
+   - The file will automatically upload to Cloudinary and appear in the list. Large photos are made smaller first.
 4. **Reorder Photos**:
    - Click **Set Cover** on any photo to make it the primary thumbnail.
    - Use the **Up/Down arrows** to change the order.
    - Click the **Red Trash Icon** to delete a photo.
 5. Set the publication status:
    - **Signature Featured**: If checked, this product will appear on the homepage.
+   - **Display Order**: Lower numbers come first on the collection pages and among the featured designs. Leave it at 999 to show newest first.
    - **Published**: If unchecked, it will remain as a draft and hidden from visitors.
 6. Click **Save Design**.
 
@@ -60,7 +60,7 @@ If you want to add a similar outfit:
    - Enter a **Kicker** (small tagline, e.g., *Atelier Collection*).
    - Enter the **Heading** and **Subtitle** to display on top of the slide.
    - Upload the background photo.
-   - Enter a **CTA Button Label** (e.g., *Explore Bridal*) and **CTA Target** (e.g., *women*).
+   - Enter a **CTA Button Label** (e.g., *Explore Bridal*) and **CTA Target**: `women`, `bridal`, `men`, `celebrity`, `about`, `contact`, `journal`, or a full link.
    - Click **Create Slide**.
 3. **Activate/Deactivate**: Click the **Eye Icon** to show or hide a slide without deleting it.
 4. **Reorder**: Use the **Up/Down arrows** to change the slideshow sequence.

@@ -126,7 +126,7 @@ export default function SettingsPage() {
             <label className="block text-xs uppercase tracking-wider font-semibold text-slate-500 mb-1.5">Inquiry Recipient Email</label>
             <input
               type="email"
-              placeholder="owner@thewardrobetalks.com"
+              placeholder="owner@wardrobetalks.in"
               value={form.inquiryEmail}
               disabled={!isSuperAdmin}
               onChange={e => setForm({ ...form, inquiryEmail: e.target.value })}
@@ -212,7 +212,7 @@ export default function SettingsPage() {
             <label className="block text-xs uppercase tracking-wider font-semibold text-slate-400 mb-1">Hero Subtext</label>
             <input
               type="text"
-              placeholder="A Mumbai atelier crafting heirloom Indian wear."
+              placeholder="A Hyderabad atelier crafting heirloom Indian wear."
               value={form.heroSubtext}
               disabled={!isSuperAdmin}
               onChange={e => setForm({ ...form, heroSubtext: e.target.value })}

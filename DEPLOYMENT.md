@@ -6,9 +6,9 @@ This document explains how to deploy the customer lookbook website and the admin
 
 ## ☁️ Next.js Standalone Deployment (Recommended)
 
-Both `apps/web` and `apps/admin` are configured to support Next.js `standalone` mode builds, optimizing container and serverless functions sizing.
+The live sites run on Netlify: `wardrobe-talks-couture` (storefront and API, `apps/web`) and `wardrobe-talks-admin` (dashboard, `apps/admin`). Dependencies are installed with npm from `package-lock.json`.
 
-### A. Customer Website + API Backend (`thewardrobetalks.com` / `api.thewardrobetalks.com`)
+### A. Customer Website + API Backend (`wardrobetalks.in` / `api.wardrobetalks.in`)
 
 The customer-facing website and backend API routes reside inside `apps/web`.
 
@@ -24,12 +24,12 @@ The customer-facing website and backend API routes reside inside `apps/web`.
 
 2. **Domain Settings**:
    - In Vercel/Netlify domains tab, add:
-     - `thewardrobetalks.com` (Client Website)
-     - `api.thewardrobetalks.com` (API Host - redirects queries to backend routes)
+     - `wardrobetalks.in` (Client Website)
+     - `api.wardrobetalks.in` (API Host - redirects queries to backend routes)
 
 ---
 
-### B. Admin Dashboard Panel (`admin.thewardrobetalks.com`)
+### B. Admin Dashboard Panel (`admin.wardrobetalks.in`)
 
 The administrative dashboard resides inside `apps/admin`.
 
@@ -45,7 +45,7 @@ The administrative dashboard resides inside `apps/admin`.
 
 2. **Domain Settings**:
    - In your dashboard project domain tab, add:
-     - `admin.thewardrobetalks.com`
+     - `admin.wardrobetalks.in`
 
 ---
 
@@ -62,8 +62,7 @@ Log in to your Domain Registrar dashboard (e.g. GoDaddy, Namecheap) and configur
 
 ---
 
-## ⚡ Caching and Invalidations
+## ⚡ Caching
 
-Atelier configurations and settings are cached on the server-side to maximize loading speeds.
-* Caches are automatically invalidated in memory when an administrator submits settings updates via `PUT /api/admin/settings`.
-* If manual cache clearing is required during testing, redeploy the `apps/web` project, or query system diagnostics dashboard.
+* Public pages are built ahead of time and refreshed in the background at most every 5 minutes.
+* Saving a product, slide, gallery item, journal post or setting in the admin refreshes the public pages straight away.

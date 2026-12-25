@@ -2,6 +2,7 @@
 
 import { useEffect, useState, useContext } from 'react'
 import { AuthContext } from '../layout'
+import { uploadImage } from '@/lib/api'
 import { toast } from 'sonner'
 import {
   ImageIcon,
@@ -16,6 +17,8 @@ import {
   Edit2
 } from 'lucide-react'
 
+const EMPTY_ITEM = { image: '', caption: '', alt: '', link: '', published: true }
+
 export default function DailyAtelierPage() {
   const { apiCall, user } = useContext(AuthContext)
   const [gallery, setGallery] = useState([])
@@ -23,7 +26,7 @@ export default function DailyAtelierPage() {
 
   // Editor states
   const [isEditing, setIsEditing] = useState(false)
-  const [form, setForm] = useState({ id: '', image: '', caption: '', alt: '', link: '', published: true })
+  const [form, setForm] = useState(EMPTY_ITEM)
   const [uploading, setUploading] = useState(false)
   const [saving, setSaving] = useState(false)
 
@@ -51,27 +54,15 @@ export default function DailyAtelierPage() {
 
   const handleFileUpload = async (e) => {
     const file = e.target.files?.[0]
+    e.target.value = '' // so the same photo can be chosen again after an error
     if (!file) return
     setUploading(true)
-    const formData = new FormData()
-    formData.append('file', file)
     try {
-      const token = localStorage.getItem('wt_admin_token')
-      const apiUrl = process.env.NEXT_PUBLIC_API_URL || (typeof window !== 'undefined' && window.location.hostname !== 'localhost' && window.location.hostname !== '127.0.0.1' ? 'https://wardrobe-talks-couture.netlify.app' : 'http://localhost:3000')
-      const res = await fetch(`${apiUrl}/api/admin/upload`, {
-        method: 'POST',
-        headers: { 'Authorization': `Bearer ${token}` },
-        body: formData
-      })
-      const data = await res.json()
-      if (data.success && data.data?.url) {
-        setForm(prev => ({ ...prev, image: data.data.url }))
-        toast.success('Atelier image uploaded to Cloudinary CDN.')
-      } else {
-        toast.error(data.error?.message || 'Failed to upload image.')
-      }
+      const url = await uploadImage(file)
+      setForm(prev => ({ ...prev, image: url }))
+      toast.success('Atelier image uploaded.')
     } catch (err) {
-      toast.error('Image upload failed.')
+      toast.error(err.message)
     } finally {
       setUploading(false)
     }
@@ -79,13 +70,13 @@ export default function DailyAtelierPage() {
 
   const handleEditClick = (g) => {
     if (!canEdit) return toast.error('Access Denied. Insufficient permissions.')
-    setForm(g)
+    setForm({ ...EMPTY_ITEM, ...g })
     setIsEditing(true)
   }
 
   const handleCreateNew = () => {
     if (!canEdit) return toast.error('Access Denied. Insufficient permissions.')
-    setForm({ id: '', image: '', caption: '', alt: '', link: '', published: true })
+    setForm(EMPTY_ITEM)
     setIsEditing(true)
   }
 
@@ -107,7 +98,7 @@ export default function DailyAtelierPage() {
       if (res.success) {
         toast.success(form.id ? 'Item updated successfully.' : 'Item created successfully.')
         setIsEditing(false)
-        setForm({ id: '', image: '', caption: '', alt: '', link: '', published: true })
+        setForm(EMPTY_ITEM)
         loadGallery()
       } else {
         toast.error(res.error?.message || 'Failed to save item.')
@@ -140,10 +131,10 @@ export default function DailyAtelierPage() {
     try {
       const res = await apiCall(`/admin/gallery/${g.id}`, {
         method: 'PUT',
-        body: JSON.stringify({ published: !g.published })
+        body: JSON.stringify({ published: g.published === false })
       })
       if (res.success) {
-        toast.success(g.published ? 'Atelier item hidden.' : 'Atelier item published.')
+        toast.success(g.published === false ? 'Atelier item published.' : 'Atelier item hidden.')
         loadGallery()
       } else {
         toast.error(res.error?.message || 'Failed to update item status.')

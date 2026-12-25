@@ -16,7 +16,10 @@ Hardcoded passwords, JWT secrets, database connection URLs, Cloudinary keys, and
 ## 🔑 2. JSON Web Token (JWT) Session Authentication
 
 * Authentication is handled via signed JSON Web Tokens (JWT).
-* Tokens are issued upon success of `/api/auth/login` and signed using a secure `AUTH_SECRET` environment key.
+* Tokens are issued upon success of `/api/auth/login` and signed using the `AUTH_SECRET` environment key. If it is missing, or is a value that was once published in this repository, a key derived from `MONGO_URL` is used instead.
+* Every admin request also checks that the account still exists with the same role, so a removed admin loses access immediately.
+* Sign-in is limited to 10 attempts per 15 minutes per visitor, and enquiries to 20 per 10 minutes.
+* Only the origins listed in `apps/web/lib/api-security.js` (plus `ALLOWED_ORIGINS`) may call the admin API from a browser.
 * The API returns the token in JSON payload, and also sets an HTTP-only secure cookie named `wt_session` with properties:
   - `HttpOnly: true` (Blocks access from client-side XSS scripts).
   - `Secure: true` (Enforces HTTPS transport layer encryption).
@@ -38,7 +41,7 @@ Authorization checks are executed on the server-side for every single administra
 ## 📁 4. Secure File Upload Policies
 
 The image upload endpoint `/api/admin/upload` parses files on the server-side and implements robust validation filters before uploading to Cloudinary CDN:
-1. **Size Controls**: Rejects files larger than 10MB to prevent Denial of Service (DoS) disk exhaustion.
+1. **Size Controls**: Rejects files larger than 10MB. Netlify itself refuses requests above about 4.5MB, so the admin dashboard shrinks large photos before sending them.
 2. **MIME Verification**: Restricts file types to:
    - `image/jpeg`
    - `image/png`

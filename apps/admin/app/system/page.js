@@ -74,7 +74,7 @@ export default function SystemStatusPage() {
               <p className="text-[10px] text-slate-400 mt-1">External media asset content delivery network hosting optimized product high-res photography.</p>
               <div className="mt-2.5 flex items-center gap-2">
                 <span className={`w-2 h-2 rounded-full ${stats.systemStatus?.cloudinary === 'CONFIGURED' ? 'bg-emerald-500' : 'bg-amber-500 animate-pulse'}`} />
-                <span className="text-[10px] font-bold text-slate-700">{stats.systemStatus?.cloudinary === 'CONFIGURED' ? 'CONFIGURED & CONNECTED' : 'NOT CONFIGURED (FALLBACK BASE64)'}</span>
+                <span className="text-[10px] font-bold text-slate-700">{stats.systemStatus?.cloudinary === 'CONFIGURED' ? 'CONFIGURED & CONNECTED' : 'NOT CONFIGURED (UPLOADS WILL FAIL)'}</span>
               </div>
             </div>
           </div>

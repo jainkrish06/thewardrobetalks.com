@@ -90,8 +90,8 @@ async function migrate() {
 
     if (modified && !dryRun) {
       await db.collection('products').updateOne(
-        { id: product.id },
-        { $set: { images: nextImages, updatedAt: new Date().toISOString() } }
+        { _id: product._id },
+        { $set: { images: nextImages, updatedAt: new Date() } }
       );
       console.log(`Updated database record for Product: "${product.title}"`);
     }
@@ -111,7 +111,7 @@ async function migrate() {
             folder: 'wardrobe_talks/gallery'
           });
           await db.collection('gallery').updateOne(
-            { id: item.id },
+            { _id: item._id },
             { $set: { image: res.secure_url } }
           );
           totalUploaded++;
@@ -138,7 +138,7 @@ async function migrate() {
             folder: 'wardrobe_talks/hero'
           });
           await db.collection('heroSlides').updateOne(
-            { id: slide.id },
+            { _id: slide._id },
             { $set: { image: res.secure_url } }
           );
           totalUploaded++;

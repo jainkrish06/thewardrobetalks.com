@@ -2,6 +2,7 @@
 
 import { useEffect, useState, useContext } from 'react'
 import { AuthContext } from '../layout'
+import { uploadImage } from '@/lib/api'
 import { toast } from 'sonner'
 import {
   Sliders,
@@ -50,27 +51,15 @@ export default function HeroSlidesPage() {
 
   const handleFileUpload = async (e) => {
     const file = e.target.files?.[0]
+    e.target.value = '' // so the same photo can be chosen again after an error
     if (!file) return
     setUploading(true)
-    const formData = new FormData()
-    formData.append('file', file)
     try {
-      const token = localStorage.getItem('wt_admin_token')
-      const apiUrl = process.env.NEXT_PUBLIC_API_URL || (typeof window !== 'undefined' && window.location.hostname !== 'localhost' && window.location.hostname !== '127.0.0.1' ? 'https://wardrobe-talks-couture.netlify.app' : 'http://localhost:3000')
-      const res = await fetch(`${apiUrl}/api/admin/upload`, {
-        method: 'POST',
-        headers: { 'Authorization': `Bearer ${token}` },
-        body: formData
-      })
-      const data = await res.json()
-      if (data.success && data.data?.url) {
-        setForm(prev => ({ ...prev, image: data.data.url }))
-        toast.success('Hero background uploaded to CDN.')
-      } else {
-        toast.error(data.error?.message || 'Failed to upload image.')
-      }
+      const url = await uploadImage(file)
+      setForm(prev => ({ ...prev, image: url }))
+      toast.success('Hero background uploaded.')
     } catch (err) {
-      toast.error('Image upload failed.')
+      toast.error(err.message)
     } finally {
       setUploading(false)
     }

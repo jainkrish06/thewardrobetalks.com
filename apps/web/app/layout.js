@@ -1,6 +1,13 @@
 import './globals.css'
-import { Providers } from './providers'
 import { Marcellus, Inter } from 'next/font/google'
+import { CatalogProvider } from '@/components/site/catalog'
+import { SiteShell } from '@/components/site/shell'
+import { getCatalog, productCard } from '@/lib/content'
+import { DEFAULT_SETTINGS, SITE_URL } from '@/lib/site'
+
+// Pages are rebuilt in the background at most every 5 minutes, and straight away
+// when something is changed in the admin.
+export const revalidate = 300
 
 const marcellus = Marcellus({
   subsets: ['latin'],
@@ -17,24 +24,56 @@ const inter = Inter({
 })
 
 export const metadata = {
-  title: 'Wardrobe Talks — Luxury Couture by Aanya Kapoor',
-  description: 'A Mumbai-based couture house specialising in bridal lehengas, anarkalis, and bespoke ethnic wear. Browse the lookbook and enquire directly.',
-  keywords: 'luxury indian couture, bridal lehenga, designer anarkali, sharara, wedding wear, indian fashion, Aanya Kapoor',
-  openGraph: {
-    title: 'Wardrobe Talks — Luxury Couture',
-    description: 'Where threads tell stories. Bridal couture, lehengas, anarkalis & more.',
-    type: 'website',
+  metadataBase: new URL(SITE_URL),
+  title: {
+    default: 'Bridal Lehengas & Designer Couture in Hyderabad | Wardrobe Talks',
+    template: '%s | Wardrobe Talks',
   },
+  description: 'Made-to-order bridal lehengas, anarkalis, sherwanis and occasion wear from our Hyderabad atelier. Browse the lookbook and enquire on WhatsApp.',
 }
 
-export default function RootLayout({ children }) {
+// Colours the browser bar on phones to match the page.
+export const viewport = { themeColor: '#121212' }
+
+function businessDetails(settings) {
+  return JSON.stringify({
+    '@context': 'https://schema.org',
+    '@type': 'ClothingStore',
+    name: 'Wardrobe Talks',
+    url: SITE_URL,
+    telephone: settings.whatsappNumber,
+    email: settings.inquiryEmail || undefined,
+    address: settings.storeAddress?.replace(/\s*\n\s*/g, ' '),
+    hasMap: settings.storeMapsUrl || undefined,
+    openingHours: 'Mo-Sa 11:00-19:00',
+    sameAs: [settings.instagramUrl, settings.youtubeUrl, settings.facebookUrl].filter(Boolean),
+  }).replace(/</g, '\\u003c')
+}
+
+export default async function RootLayout({ children }) {
+  const catalog = await getCatalog()
+  const saved = catalog?.settings || DEFAULT_SETTINGS
+  const settings = {
+    ...saved,
+    storeMapsUrl: saved.storeMapsUrl || DEFAULT_SETTINGS.storeMapsUrl,
+    facebookUrl: saved.facebookUrl || DEFAULT_SETTINGS.facebookUrl,
+  }
+  const initial = catalog && {
+    hero: catalog.hero,
+    gallery: catalog.gallery,
+    settings,
+    products: catalog.products.map(productCard),
+    blogs: catalog.blogs.map(({ id, slug, title, cover, excerpt }) => ({ id, slug, title, cover, excerpt })),
+  }
   return (
     <html lang="en" className={`${marcellus.variable} ${inter.variable}`}>
       <head>
-        <script dangerouslySetInnerHTML={{__html:'window.addEventListener("error",function(e){if(e.error instanceof DOMException&&e.error.name==="DataCloneError"&&e.message&&e.message.includes("PerformanceServerTiming")){e.stopImmediatePropagation();e.preventDefault()}},true);'}} />
+        <link rel="preconnect" href="https://images.unsplash.com" />
+        <link rel="preconnect" href="https://res.cloudinary.com" />
       </head>
       <body className="font-sans bg-[#121212] text-[#F5F1E8] antialiased">
-        <Providers>{children}</Providers>
+        <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: businessDetails(settings) }} />
+        <CatalogProvider initial={initial}><SiteShell>{children}</SiteShell></CatalogProvider>
       </body>
     </html>
   )

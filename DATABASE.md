@@ -82,25 +82,16 @@ This document covers the database configuration, collections schema designs, ind
 
 ---
 
-## 🗂️ 2. Flat-File Fallback Database (`db_backup.json`)
+## 🗂️ 2. Local Development Without MongoDB (`db_backup.json`)
 
-If your MongoDB Atlas database cluster becomes unavailable (e.g. temporary network outage, credentials rotating), the backend routes automatically fall back to reading/writing data from the local JSON database file:
+When `MONGO_URL` is not set in development, the app reads and writes `db_backup.json` instead.
 
-* Path: `/db_backup.json`
-* Fallback operations: Read collections, add submissions (e.g. client inquiries), write changes.
-* System Recovery: The admin dashboard System tab will display the database as `FALLBACK_LOCAL_JSON` if this recovery layer is active.
+In production the database is required. If it cannot be reached, visitors keep seeing the last good pages, and the API answers with an error (503) instead of saving enquiries to a file that the host would throw away.
 
 ---
 
 ## 💾 3. Seeding & Database Backups
 
-Database backups and seeding are managed through standard utilities:
-
-* **Trigger backup**:
-  ```bash
-  npm run backup:db   # Runs dump of collections to db_backup.json
-  ```
-* **Restore cluster**:
-  ```bash
-  node restore_db.js  # Feeds database collections from db_backup.json to MongoDB
-  ```
+* **Back up**: use the backup feature of MongoDB Atlas, or `mongodump --uri "$MONGO_URL"`.
+* **Create the first admin**: `ADMIN_EMAIL=... ADMIN_PASSWORD=... node scripts/seed-admin.js`
+* **First start**: if `db_backup.json` is present, empty collections are filled from it at the first admin sign-in.

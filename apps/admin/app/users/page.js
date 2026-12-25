@@ -47,7 +47,7 @@ export default function AdminUsersPage() {
 
   const handleSubmit = async (e) => {
     e.preventDefault()
-    if (form.password.length < 6) return toast.error('Password must be at least 6 characters.')
+    if (form.password.length < 8) return toast.error('Password must be at least 8 characters.')
     setSaving(true)
     try {
       const res = await apiCall('/admin/users', {
@@ -145,7 +145,7 @@ export default function AdminUsersPage() {
               <input
                 required
                 type="email"
-                placeholder="email@thewardrobetalks.com"
+                placeholder="email@wardrobetalks.in"
                 value={form.email}
                 onChange={e => setForm({ ...form, email: e.target.value })}
                 className="w-full px-4 py-2 bg-slate-50 border border-slate-200 rounded-lg text-xs focus:outline-none focus:border-[#C6A972]/80 transition"
@@ -153,7 +153,7 @@ export default function AdminUsersPage() {
             </div>
 
             <div>
-              <label className="block text-xs uppercase tracking-wider font-semibold text-slate-500 mb-1.5">Initial Password (Min 6 chars)</label>
+              <label className="block text-xs uppercase tracking-wider font-semibold text-slate-500 mb-1.5">Initial Password (Min 8 chars)</label>
               <input
                 required
                 type="password"

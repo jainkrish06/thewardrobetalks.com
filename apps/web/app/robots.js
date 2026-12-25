@@ -1,11 +1,9 @@
-const BASE = process.env.NEXT_PUBLIC_BASE_URL || 'https://wardrobetalks.com'
+import { SITE_URL } from '@/lib/site'
 
 export default function robots() {
   return {
-    rules: [
-      { userAgent: '*', allow: '/', disallow: ['/api/', '/admin'] },
-    ],
-    sitemap: `${BASE}/sitemap.xml`,
-    host: BASE,
+    rules: [{ userAgent: '*', allow: ['/', '/api/media/'], disallow: ['/api/'] }],
+    sitemap: `${SITE_URL}/sitemap.xml`,
+    host: SITE_URL,
   }
 }
