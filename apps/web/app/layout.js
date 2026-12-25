@@ -1,9 +1,12 @@
 import './globals.css'
 import { Marcellus, Inter } from 'next/font/google'
 import { CatalogProvider } from '@/components/site/catalog'
+import { JsonLd } from '@/components/site/json-ld'
 import { SiteShell } from '@/components/site/shell'
 import { getCatalog, productCard } from '@/lib/content'
-import { DEFAULT_SETTINGS, OPENING_HOURS, SITE_URL } from '@/lib/site'
+import { isOwnPhoto } from '@/lib/images'
+import { DEFAULT_SETTINGS, SITE_URL } from '@/lib/site'
+import { businessDetails } from '@/lib/structured-data'
 
 // Pages are rebuilt in the background at most every 5 minutes, and straight away
 // when something is changed in the admin.
@@ -35,30 +38,6 @@ export const metadata = {
 // Colours the browser bar on phones to match the page.
 export const viewport = { themeColor: '#121212' }
 
-function businessDetails(settings) {
-  const business = {
-    '@type': ['LocalBusiness', 'ClothingStore'],
-    '@id': `${SITE_URL}/#business`,
-    name: 'Wardrobe Talks',
-    url: SITE_URL,
-    telephone: settings.whatsappNumber,
-    email: settings.inquiryEmail || undefined,
-    address: settings.storeAddress?.replace(/\s*\n\s*/g, ' '),
-    hasMap: settings.storeMapsUrl || undefined,
-    openingHours: OPENING_HOURS.schema,
-    sameAs: [settings.instagramUrl, settings.youtubeUrl, settings.facebookUrl].filter(Boolean),
-  }
-  const website = {
-    '@type': 'WebSite',
-    '@id': `${SITE_URL}/#website`,
-    name: 'Wardrobe Talks',
-    url: SITE_URL,
-    inLanguage: 'en-IN',
-    publisher: { '@id': business['@id'] },
-  }
-  return JSON.stringify({ '@context': 'https://schema.org', '@graph': [business, website] }).replace(/</g, '\\u003c')
-}
-
 export default async function RootLayout({ children }) {
   const catalog = await getCatalog()
   const saved = catalog?.settings || DEFAULT_SETTINGS
@@ -67,6 +46,7 @@ export default async function RootLayout({ children }) {
     storeMapsUrl: saved.storeMapsUrl || DEFAULT_SETTINGS.storeMapsUrl,
     facebookUrl: saved.facebookUrl || DEFAULT_SETTINGS.facebookUrl,
   }
+  const photo = catalog?.products.flatMap((p) => p.images || []).find((src) => isOwnPhoto(src) && /^https:/.test(src))
   const initial = catalog && {
     hero: catalog.hero,
     gallery: catalog.gallery,
@@ -81,7 +61,7 @@ export default async function RootLayout({ children }) {
         <link rel="preconnect" href="https://res.cloudinary.com" />
       </head>
       <body className="font-sans bg-[#121212] text-[#F5F1E8] antialiased">
-        <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: businessDetails(settings) }} />
+        <JsonLd text={businessDetails(settings, photo)} />
         <CatalogProvider initial={initial}><SiteShell>{children}</SiteShell></CatalogProvider>
       </body>
     </html>

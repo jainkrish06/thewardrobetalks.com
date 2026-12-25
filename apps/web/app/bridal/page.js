@@ -1,5 +1,7 @@
 import { CollectionView } from '@/components/site/collection'
+import { JsonLd } from '@/components/site/json-ld'
 import { pageMetadata } from '@/lib/page-metadata'
+import { breadcrumbs } from '@/lib/structured-data'
 
 export const metadata = pageMetadata({
   title: 'Bridal Lehengas & Blouses in Hyderabad',
@@ -8,5 +10,11 @@ export const metadata = pageMetadata({
 })
 
 export default function Page() {
-  return <CollectionView bridal title="Bridal Lehengas" sub="Hand-embroidered bridal lehengas and blouses, made to order in our Hyderabad atelier." />
+  return (
+    <>
+      <JsonLd text={breadcrumbs([['Bridal', '/bridal']])} />
+      <CollectionView bridal title="Bridal Lehengas" sub="Hand-embroidered bridal lehengas and blouses, made to order in our Hyderabad atelier."
+        about="Our bridal lehengas and blouses are hand-embroidered with zardozi, gota and dabka work." />
+    </>
+  )
 }

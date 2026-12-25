@@ -2,6 +2,9 @@ import { SHARED_API } from './site'
 
 export const IMAGE_WIDTHS = [384, 640, 828, 1200, 1920]
 
+// Our own uploads, as opposed to stock photos linked from other sites.
+export const isOwnPhoto = (src) => /^(\/api\/media\/|https:\/\/res\.cloudinary\.com\/)/.test(src || '')
+
 // Returns the address of a copy of the image that is at most `width` pixels wide.
 // Addresses from hosts we do not know are returned unchanged.
 export function sizedImage(src, width) {

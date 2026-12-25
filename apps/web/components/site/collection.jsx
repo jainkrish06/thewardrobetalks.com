@@ -1,14 +1,15 @@
 'use client'
 
 import { useState } from 'react'
+import Link from 'next/link'
 import { byDisplayOrder } from '@/lib/paths'
 import { useCatalog } from './catalog'
-import { PageTitle, ProductCard } from './ui'
+import { PageTitle, ProductCard, SectionTitle } from './ui'
 
 const WOMEN_SUBCATS = ['Bridal Edit', 'Bridal Blouse', 'Bridal Lehenga', 'Casual Lehenga', 'Anarkali', 'Silk Palazzo', 'Co-ords', 'Ethnic Wear', 'Sharara & Kurta']
 
-// Shows one category, or every bridal piece when `bridal` is set.
-export function CollectionView({ category, bridal = false, title, sub: intro }) {
+// Shows one category, or every bridal piece when `bridal` is set. `about` is the text below the pieces.
+export function CollectionView({ category, bridal = false, title, sub: intro, about }) {
   const { products, loading } = useCatalog()
   const [sub, setSub] = useState('All')
 
@@ -35,6 +36,14 @@ export function CollectionView({ category, bridal = false, title, sub: intro }) 
         <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-x-6 gap-y-12">
           {items.map((p, i) => <ProductCard key={p.id} p={p} index={i} heading="h2" eager={i < 4} />)}
         </div>
+      )}
+      {about && (
+        <section className="mt-24 max-w-2xl mx-auto text-center">
+          <SectionTitle title="Made to Order in Hyderabad" />
+          <p className="text-[#A8A8A8] leading-relaxed">
+            {about} Every piece is made to order, with standard delivery in 6–10 weeks. <Link href="/contact" className="text-[#C6A972] hover:underline">Visit our Saroornagar studio</Link> by appointment, Monday to Saturday, or enquire on WhatsApp.
+          </p>
+        </section>
       )}
     </div>
   )
