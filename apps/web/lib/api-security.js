@@ -83,10 +83,11 @@ export function applyCors(request, response, isPublicRead) {
   return response
 }
 
-// Netlify always sets its own header. Anywhere else a visitor could fake it, so it is ignored.
+// Visitors can fake both headers. Netlify always overwrites its own one. Elsewhere, only the last
+// forwarded address is safe to use, because the hosting company's own network adds it.
 export function clientIp(request) {
   return (process.env.NEXT_PUBLIC_ON_NETLIFY && request.headers.get('x-nf-client-connection-ip'))
-    || (request.headers.get('x-forwarded-for') || '').split(',')[0].trim()
+    || (request.headers.get('x-forwarded-for') || '').split(',').at(-1).trim()
     || 'unknown'
 }
 

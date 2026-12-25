@@ -175,14 +175,14 @@ test('repeated wrong passwords are blocked', async () => {
   assert.equal((await login('super@example.test')).status, 200, 'other visitors are not affected')
 })
 
-test('a faked Netlify address does not get round the limit', async () => {
+test('faked addresses do not get round the limit', async () => {
   const codes = []
   for (let i = 0; i < 12; i++) {
     const res = await fetch(`${API_URL}/api/auth/login`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        'x-forwarded-for': '10.9.9.10',
+        'x-forwarded-for': `10.7.7.${i}, 10.9.9.10`,
         'x-nf-client-connection-ip': `10.8.8.${i}`
       },
       body: JSON.stringify({ email: 'super@example.test', password: 'wrong' })
