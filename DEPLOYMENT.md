@@ -58,7 +58,7 @@ Hostinger can run both apps as Node.js web apps (Node 22, Next.js), while the AP
 * The Netlify project `wardrobe-talks-couture` must stay running, because both sites depend on it. Never set `NEXT_PUBLIC_SHARED_API` there.
 * Admin changes show on the Hostinger website straight away: the API project asks the website to refresh its pages (`apps/web/lib/refresh.js`). If that message fails, they show within a few minutes.
 * The admin's folder is inside the website's folder on Hostinger, so check both addresses after deploying either one.
-* If the main address ever shows the admin login, deploy the website again; restarting the app is not enough. The lasting solution is to keep the admin outside the website's folder: set up `admin.wardrobetalks.in` as a website of its own on Hostinger.
+* If the main address ever shows the admin login: deploy the website again. If the login is still there afterwards, an old admin process is still running. It closes only after 5 minutes without visitors, so do not open the main address for 6 minutes, then check again. Restarting the app does not help. The lasting solution is to keep the admin outside the website's folder: set up `admin.wardrobetalks.in` as a website of its own on Hostinger.
 
 ---
 
