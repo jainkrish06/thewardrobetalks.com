@@ -9,6 +9,8 @@ export const ADMIN_URL = process.env.NODE_ENV === 'production'
 // enquiries then go through the API project at this address (no trailing slash).
 export const SHARED_API = process.env.NEXT_PUBLIC_SHARED_API || ''
 
+export const OPENING_HOURS = { schema: 'Mo-Sa 11:00-19:00', text: 'Monday to Saturday, 11am to 7pm, by appointment' }
+
 export const DEFAULT_SETTINGS = {
   whatsappNumber: '+919885525611',
   whatsappCommunity: 'https://chat.whatsapp.com/KwfqIRFfq9TIR3O657M0EZ',

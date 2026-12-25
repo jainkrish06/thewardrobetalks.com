@@ -19,14 +19,19 @@ const nextConfig = {
   // Without its own database, the website passes requests for public content on to the API project.
   async rewrites() {
     return {
-      beforeFiles: sharedApi
-        ? [{ source: '/api/:path(products|blogs|hero|gallery|settings|media)/:rest*', destination: `${sharedApi}/api/:path/:rest*` }]
-        : []
+      beforeFiles: [
+        // AI assistants that ask for Markdown get a short text version of the home page.
+        { source: '/', has: [{ type: 'header', key: 'accept', value: '.*text/markdown.*' }], destination: '/home.md' },
+        ...(sharedApi
+          ? [{ source: '/api/:path(products|blogs|hero|gallery|settings|media)/:rest*', destination: `${sharedApi}/api/:path/:rest*` }]
+          : [])
+      ]
     }
   },
   // Cross-origin access is set per request in lib/api-security.js.
   async headers() {
     return [
+      { source: '/', headers: [{ key: 'Link', value: '</llms.txt>; rel="alternate"; type="text/plain"' }] },
       {
         source: '/(.*)',
         headers: [

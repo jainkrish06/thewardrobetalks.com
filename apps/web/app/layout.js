@@ -3,7 +3,7 @@ import { Marcellus, Inter } from 'next/font/google'
 import { CatalogProvider } from '@/components/site/catalog'
 import { SiteShell } from '@/components/site/shell'
 import { getCatalog, productCard } from '@/lib/content'
-import { DEFAULT_SETTINGS, SITE_URL } from '@/lib/site'
+import { DEFAULT_SETTINGS, OPENING_HOURS, SITE_URL } from '@/lib/site'
 
 // Pages are rebuilt in the background at most every 5 minutes, and straight away
 // when something is changed in the admin.
@@ -36,18 +36,27 @@ export const metadata = {
 export const viewport = { themeColor: '#121212' }
 
 function businessDetails(settings) {
-  return JSON.stringify({
-    '@context': 'https://schema.org',
-    '@type': 'ClothingStore',
+  const business = {
+    '@type': ['LocalBusiness', 'ClothingStore'],
+    '@id': `${SITE_URL}/#business`,
     name: 'Wardrobe Talks',
     url: SITE_URL,
     telephone: settings.whatsappNumber,
     email: settings.inquiryEmail || undefined,
     address: settings.storeAddress?.replace(/\s*\n\s*/g, ' '),
     hasMap: settings.storeMapsUrl || undefined,
-    openingHours: 'Mo-Sa 11:00-19:00',
+    openingHours: OPENING_HOURS.schema,
     sameAs: [settings.instagramUrl, settings.youtubeUrl, settings.facebookUrl].filter(Boolean),
-  }).replace(/</g, '\\u003c')
+  }
+  const website = {
+    '@type': 'WebSite',
+    '@id': `${SITE_URL}/#website`,
+    name: 'Wardrobe Talks',
+    url: SITE_URL,
+    inLanguage: 'en-IN',
+    publisher: { '@id': business['@id'] },
+  }
+  return JSON.stringify({ '@context': 'https://schema.org', '@graph': [business, website] }).replace(/</g, '\\u003c')
 }
 
 export default async function RootLayout({ children }) {

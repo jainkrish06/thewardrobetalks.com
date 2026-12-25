@@ -117,6 +117,7 @@ export default function RootLayout({ children }) {
   if (!isLoaded) {
     return (
       <html lang="en">
+        <head><title>Wardrobe Talks Admin</title></head>
         <body className="min-h-screen bg-slate-50 flex items-center justify-center font-sans">
           <div className="animate-pulse text-slate-400 font-serif italic">Loading Dashboard…</div>
         </body>
@@ -128,6 +129,7 @@ export default function RootLayout({ children }) {
   if (!token) {
     return (
       <html lang="en">
+        <head><title>Wardrobe Talks Admin</title></head>
         <body className="min-h-screen bg-slate-900 flex items-center justify-center px-4 font-sans text-slate-100">
           <div className="max-w-md w-full bg-slate-800 border border-slate-700/60 p-8 shadow-2xl rounded-lg">
             <div className="flex items-center gap-2 mb-6">
@@ -216,6 +218,7 @@ export default function RootLayout({ children }) {
 
   return (
     <html lang="en">
+      <head><title>Wardrobe Talks Admin</title></head>
       <body className="min-h-screen bg-slate-50 flex font-sans text-slate-800">
         <AuthContext.Provider value={{ token, user, logout, apiCall }}>
           {/* DESKTOP SIDEBAR */}
