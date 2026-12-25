@@ -5,6 +5,10 @@ export const ADMIN_URL = process.env.NODE_ENV === 'production'
   ? 'https://admin.wardrobetalks.in'
   : process.env.NEXT_PUBLIC_ADMIN_URL || 'http://localhost:3001'
 
+// Set only where the website runs without its own database, such as on Hostinger. Content and
+// enquiries then go through the API project at this address (no trailing slash).
+export const SHARED_API = process.env.NEXT_PUBLIC_SHARED_API || ''
+
 export const DEFAULT_SETTINGS = {
   whatsappNumber: '+919885525611',
   whatsappCommunity: 'https://chat.whatsapp.com/KwfqIRFfq9TIR3O657M0EZ',

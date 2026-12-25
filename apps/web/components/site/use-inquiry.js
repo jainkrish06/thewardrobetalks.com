@@ -1,6 +1,7 @@
 'use client'
 
 import { useState } from 'react'
+import { SHARED_API } from '@/lib/site'
 
 const BLANK = { name: '', email: '', phone: '', message: '' }
 
@@ -20,7 +21,7 @@ export function useInquiry(startingMessage = '') {
     setStatus('sending')
     setError('')
     try {
-      const res = await fetch('/api/inquiries', {
+      const res = await fetch(`${SHARED_API}/api/inquiries`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ ...form, ...extra })

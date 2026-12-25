@@ -1,3 +1,5 @@
+import { SHARED_API } from './site'
+
 export const IMAGE_WIDTHS = [384, 640, 828, 1200, 1920]
 
 // Returns the address of a copy of the image that is at most `width` pixels wide.
@@ -6,8 +8,8 @@ export function sizedImage(src, width) {
   if (!src) return ''
 
   if (src.startsWith('/api/media/')) {
-    return process.env.NEXT_PUBLIC_ON_NETLIFY
-      ? `/.netlify/images?url=${encodeURIComponent(src)}&w=${width}&q=75`
+    return process.env.NEXT_PUBLIC_ON_NETLIFY || SHARED_API
+      ? `${SHARED_API}/.netlify/images?url=${encodeURIComponent(src)}&w=${width}&q=75`
       : src
   }
 

@@ -1,3 +1,5 @@
+const sharedApi = process.env.NEXT_PUBLIC_SHARED_API
+
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   poweredByHeader: false,
@@ -11,6 +13,14 @@ const nextConfig = {
       { source: '/favicon.ico', destination: '/icon.svg', permanent: true },
       { source: '/admin', destination: 'https://admin.wardrobetalks.in', permanent: false },
     ]
+  },
+  // Without its own database, the website passes requests for public content on to the API project.
+  async rewrites() {
+    return {
+      beforeFiles: sharedApi
+        ? [{ source: '/api/:path(products|blogs|hero|gallery|settings|media)/:rest*', destination: `${sharedApi}/api/:path/:rest*` }]
+        : []
+    }
   },
   // Cross-origin access is set per request in lib/api-security.js.
   async headers() {

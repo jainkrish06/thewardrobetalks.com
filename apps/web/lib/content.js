@@ -3,7 +3,7 @@ import { ObjectId } from 'mongodb'
 import { getDb } from './mongo'
 import { readLocal } from './local-store'
 import { isCleanSlug, slugify } from './paths'
-import { DEFAULT_SETTINGS } from './site'
+import { DEFAULT_SETTINGS, SHARED_API } from './site'
 
 // Some records were saved with a blank id. Their MongoDB _id stands in for it, so
 // every record can always be opened, edited and deleted.
@@ -58,7 +58,40 @@ function addMissingSlugs(newestFirst) {
   return newestFirst
 }
 
+async function fromApi(path) {
+  const res = await fetch(`${SHARED_API}/api/${path}`, { next: { revalidate: 60 }, signal: AbortSignal.timeout(10000) })
+  const body = await res.json()
+  if (!res.ok || !body.success) throw new Error(`The API answered ${res.status} for ${path}.`)
+  return body.data
+}
+
+// The API gives at most 100 items at a time.
+async function allFromApi(path, max) {
+  const items = []
+  for (let page = 1, pages = 1; page <= pages && items.length < max; page++) {
+    const data = await fromApi(`${path}?limit=100&page=${page}`)
+    items.push(...data.items)
+    pages = data.pages
+  }
+  return items
+}
+
+async function loadFromApi() {
+  const [products, hero, blogs, settings, gallery] = await Promise.all([
+    allFromApi('products', 500), fromApi('hero'), allFromApi('blogs', 200), fromApi('settings'), fromApi('gallery')
+  ])
+  return {
+    products: addMissingSlugs(products),
+    hero,
+    blogs: addMissingSlugs(blogs),
+    gallery,
+    settings: settings.id ? settings : DEFAULT_SETTINGS
+  }
+}
+
 async function loadCatalog() {
+  if (SHARED_API) return loadFromApi()
+
   const db = await getDb()
   if (!db && process.env.NODE_ENV === 'production') throw new Error('MONGO_URL is not set.')
 
@@ -97,7 +130,7 @@ export const getCatalog = cache(async () => {
     return await loadCatalog()
   } catch (err) {
     if (process.env.NEXT_PHASE !== 'phase-production-build') throw err
-    console.warn('Database not reachable during the build; pages will load their content in the browser.', err.message)
+    console.warn('Content not reachable during the build; pages will load their content in the browser.', err.message)
     return null
   }
 })
