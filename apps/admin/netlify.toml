@@ -4,6 +4,8 @@
 
 [build.environment]
   NEXT_PUBLIC_API_URL = "https://wardrobe-talks-couture.netlify.app"
+  # Public website addresses, not secrets. The leak scan stays on for everything else.
+  SECRETS_SCAN_OMIT_KEYS = "NEXT_PUBLIC_API_URL,NEXT_PUBLIC_SITE_URL"
 
 [[plugins]]
   package = "@netlify/plugin-nextjs"
