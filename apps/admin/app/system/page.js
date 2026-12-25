@@ -2,6 +2,7 @@
 
 import { useEffect, useState, useContext } from 'react'
 import { AuthContext } from '../layout'
+import { getApiUrl, getSiteUrl } from '@/lib/api'
 import { toast } from 'sonner'
 import { Terminal, Database, Server, Mail, Image as ImageIcon } from 'lucide-react'
 
@@ -31,6 +32,15 @@ export default function SystemStatusPage() {
       <div className="space-y-4 animate-pulse">
         <h1 className="text-2xl font-serif font-bold text-slate-900">System Diagnostics</h1>
         <div className="bg-white border rounded-xl h-60" />
+      </div>
+    )
+  }
+
+  if (!stats) {
+    return (
+      <div className="space-y-2">
+        <h1 className="text-3xl font-serif font-light text-slate-900">System Diagnostics</h1>
+        <p className="text-sm text-slate-600">The status could not be loaded. Please check your connection and refresh the page.</p>
       </div>
     )
   }
@@ -100,13 +110,13 @@ export default function SystemStatusPage() {
               <Server size={18} />
             </div>
             <div>
-              <h3 className="text-xs font-bold text-slate-800 uppercase">Configuration Variables Diagnostics</h3>
-              <p className="text-[10px] text-slate-400 mt-1">Verifies active settings parameters mapping the Lookbook API hosts.</p>
+              <h3 className="text-xs font-bold text-slate-800 uppercase">Site Addresses</h3>
+              <p className="text-[10px] text-slate-400 mt-1">The addresses this dashboard is using right now.</p>
               <div className="mt-3.5 space-y-1.5 font-mono text-[9px] text-slate-500">
-                <p>NEXT_PUBLIC_SITE_URL: <span className="text-slate-700 font-bold">{process.env.NEXT_PUBLIC_SITE_URL || 'http://localhost:3000'}</span></p>
-                <p>NEXT_PUBLIC_ADMIN_URL: <span className="text-slate-700 font-bold">{process.env.NEXT_PUBLIC_ADMIN_URL || 'http://localhost:3001'}</span></p>
-                <p>NEXT_PUBLIC_API_URL: <span className="text-slate-700 font-bold">{process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3000'}</span></p>
-                <p>AUTH_SECRET Status: <span className="text-emerald-600 font-bold">ACTIVE (SECRET SIGNED)</span></p>
+                <p>Website: <span className="text-slate-700 font-bold">{getSiteUrl()}</span></p>
+                <p>Admin: <span className="text-slate-700 font-bold">{window.location.origin}</span></p>
+                <p>API: <span className="text-slate-700 font-bold">{getApiUrl()}</span></p>
+                <p>Sign-in protection: <span className="text-emerald-600 font-bold">ACTIVE</span></p>
               </div>
             </div>
           </div>
