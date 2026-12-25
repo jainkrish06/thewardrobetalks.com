@@ -49,6 +49,18 @@ The administrative dashboard resides inside `apps/admin`.
 
 ---
 
+### C. Running the sites on Hostinger
+
+Hostinger can run both apps as Node.js web apps (Node 22, Next.js), while the API project stays on Netlify.
+
+* **Website:** add one variable, `NEXT_PUBLIC_SHARED_API=https://wardrobe-talks-couture.netlify.app`, then deploy `apps/web`. The website then needs no database or image passwords: it reads content from the API project and sends enquiries to it. The variable is used while building, so build again after changing it.
+* **Admin:** needs no variables. It always calls the API project.
+* The Netlify project `wardrobe-talks-couture` must stay running, because both sites depend on it. Never set `NEXT_PUBLIC_SHARED_API` there.
+* Admin changes show on the Hostinger website within a minute or two.
+* The admin's folder is inside the website's folder on Hostinger, so check the admin after deploying the website.
+
+---
+
 ## 🛠 DNS Records Mapping Configuration
 
 Log in to your Domain Registrar dashboard (e.g. GoDaddy, Namecheap) and configure:
